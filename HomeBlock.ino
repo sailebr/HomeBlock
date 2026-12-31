@@ -38,12 +38,16 @@
 #include "dns_protocol.h"
 #include "blocklist.h"
 #include "web_pages.h"
+#include "list_store.h"
+#include "telemetry.h"
+#include "encrypted_dns.h"
+#include "ota_guard.h"
 
 // ------------------ Constantes ------------------
 #define DNS_PORT         53
 #define MAX_DNS_PKT      4096      // limite TCP
 #define MAX_UDP_PKT      1232
-#define HB_REVISION      "1.0 R02"
+#define HB_REVISION      "1.0 R03"
 #ifndef HB_COMMIT_TOKEN
 #define HB_COMMIT_TOKEN sem-git
 #endif
@@ -53,7 +57,8 @@
 #define BLOCK_TTL        60        // TTL da resposta 0.0.0.0 (segundos)
 #define FWD_TIMEOUT_MS   1200       // timeout por upstream (era 1200)
 #define MAX_CUSTOM       150       // domínios personalizados
-#define CACHE_SLOTS      8         // entradas de cache (era 16; poupa RAM)
+// Cache ampliado em PSRAM, fallback seguro em RAM
+#define CACHE_SLOTS      128         // entradas de cache (era 16; poupa RAM)
 #define RECOVERY_MS      300000UL  // 5 min sem Wi-Fi -> abre rede de setup
 #ifndef LED_BUILTIN
 #define LED_BUILTIN 2
@@ -107,8 +112,10 @@ struct CacheEntry {
   uint16_t len;
   uint8_t  data[MAX_UDP_PKT];
 };
-CacheEntry cache[CACHE_SLOTS];
-uint8_t cacheNext = 0;
+CacheEntry fallbackCache[8];
+CacheEntry *cache=fallbackCache;
+uint16_t cacheSlots=8;
+uint16_t cacheNext = 0;
 
 // ============================================================
 //  Utilidades gerais
@@ -193,7 +200,7 @@ String jsonString(const String &s) {
   }
   return out+"\"";
 }
-void clearCache(){for(auto &e:cache)e.name[0]=0;}
+void clearCache(){for(uint16_t i=0;i<cacheSlots;i++)cache[i].name[0]=0;}
 
 
 // ============================================================
@@ -218,9 +225,7 @@ bool inEmbedded(char *name) {
   return false;
 }
 
-bool isBlocked(const char *name) {
-  return inCustom(name) || inEmbedded((char *)name);
-}
+bool isBlocked(const char *name);
 
 String uptimeStr() {
   uint32_t s = millis() / 1000;
@@ -263,6 +268,9 @@ bool validDomain(const String &d) {
   return d.indexOf('.') > 0;
 }
 
+#include "policy_store.h"
+bool isBlocked(const char *name){return !allowedDomain(name)&&(inCustom(name)||inEmbedded((char *)name)||HBList::contains(name));}
+
 // ============================================================
 //  Núcleo DNS
 // ============================================================
@@ -298,13 +306,13 @@ void sendServfail(uint8_t *buf,int qEnd){HB::responseHeader(buf,2);replyToClient
 //  Cache DNS
 // ============================================================
 CacheEntry *cacheFind(const char *name,uint16_t qtype){
-  for(auto &e:cache)if(e.name[0]&&e.qtype==qtype&&millis()-e.insertedAt<e.ttlMs&&strcmp(e.name,name)==0)return &e;
+  for(uint16_t i=0;i<cacheSlots;i++){auto &e=cache[i];if(e.name[0]&&e.qtype==qtype&&millis()-e.insertedAt<e.ttlMs&&strcmp(e.name,name)==0)return &e;}
   return nullptr;
 }
 void cacheInsert(const char *name,uint16_t qtype,uint8_t *data,int len){
   uint32_t ttl;
   if(len>MAX_UDP_PKT||!HB::cacheTtls(data,len,false,0,ttl))return;
-  CacheEntry &e=cache[cacheNext];cacheNext=(cacheNext+1)%CACHE_SLOTS;
+  CacheEntry &e=cache[cacheNext];cacheNext=(cacheNext+1)%cacheSlots;
   strcpy(e.name,name);e.qtype=qtype;e.len=len;e.insertedAt=millis();e.ttlMs=ttl*1000UL;
   memcpy(e.data,data,len);
 }
@@ -350,6 +358,12 @@ int forwardUdp(IPAddress ip,uint8_t *buf,int len,uint8_t *reply,uint16_t id,cons
 }
 bool forwardQuery(uint8_t *buf,int len,const char *name,uint16_t qtype,uint16_t cls,bool cacheable,int qEnd){
   static uint8_t reply[MAX_DNS_PKT];uint16_t original=HB::u16(buf);
+  if(useDot){
+    for(int provider=0;provider<2;provider++){if(!HBTls::available(provider))continue;uint16_t id=uint16_t(esp_random());HB::w16(buf,id);int n=HBTls::query(provider,buf,len,reply,MAX_DNS_PKT);HB::w16(buf,original);
+      if(n&&HB::matching(reply,n,id,name,qtype,cls)&&((reply[3]&15)!=2)&&((reply[3]&15)!=5)){HB::w16(reply,original);memcpy(reply+12,buf+12,qEnd-12);if(cacheable)cacheInsert(name,qtype,reply,n);return replyToClient(reply,n);}
+      HBTls::failed(provider);HBTls::close();
+    }return false; // nunca degrada automaticamente para DNS aberto
+  }
   String servers[]={cfgDns1,cfgDns2};
   for(auto &host:servers){
     IPAddress ip;if(!ip.fromString(host)||ip==WiFi.localIP()||uint32_t(ip)==0)continue;
@@ -390,11 +404,11 @@ void handleDnsPacket(uint8_t *buf,int len){
   if(!HB::parseQuestion(buf,len,name,sizeof name,&qtype,&qclass,&qEnd))return;
   if(qclass!=1){HB::responseHeader(buf,5);replyToClient(buf,qEnd);return;}
   if(!HB::udpBudget(buf,len,qEnd,activeUdpLimit))return;
-  stTotal++;
-  if(isBlocked(name)){stBlocked++;logBlocked(name);flashLed();sendBlockResponse(buf,qEnd,qtype);return;}
+  stTotal++;uint32_t begun=millis();
+  if(isBlocked(name)){stBlocked++;logBlocked(name);flashLed();sendBlockResponse(buf,qEnd,qtype);HBTelemetry::record(activeIp,true,false,millis()-begun);return;}
   bool cacheable=HB::cacheableQuery(buf,len,qEnd);
-  if(cacheable){CacheEntry *c=cacheFind(name,qtype);if(c&&serveFromCache(c,buf,qEnd))return;}
-  if(!forwardQuery(buf,len,name,qtype,qclass,cacheable,qEnd))sendServfail(buf,qEnd);
+  if(cacheable){CacheEntry *c=cacheFind(name,qtype);if(c&&serveFromCache(c,buf,qEnd)){HBTelemetry::record(activeIp,false,false,millis()-begun);return;}}
+  bool ok=forwardQuery(buf,len,name,qtype,qclass,cacheable,qEnd);if(!ok)sendServfail(buf,qEnd);HBTelemetry::record(activeIp,false,!ok,millis()-begun);
 }
 
 
@@ -437,21 +451,23 @@ void handleDomains() {
 }
 
 void handleAdd() {
+  if(!HBList::mounted){sendJson("{\"ok\":false,\"msg\":\"LittleFS indisponivel\"}");return;}
   if (!originOk()) { sendJson("{\"ok\":false,\"msg\":\"origin\"}"); return; }
   String d = server.arg("domain");
   d.trim();
   d.toLowerCase();
-  if (!validDomain(d)) { sendJson("{\"ok\":false,\"msg\":\"dominio invalido\"}"); return; }
+  if (!normalize(d)) { sendJson("{\"ok\":false,\"msg\":\"dominio invalido\"}"); return; }
   for (int i = 0; i < customCount; i++)
     if (customArr[i] == d) { sendJson("{\"ok\":true}"); return; }
   if (customCount >= MAX_CUSTOM) { sendJson("{\"ok\":false,\"msg\":\"limite atingido\"}"); return; }
   customArr[customCount++] = d;
-  if(!saveCustomToPrefs()){customCount--;sendJson("{\"ok\":false,\"msg\":\"falha NVS\"}");return;}
+  if(!persistPolicy(exportPolicy())){customArr[--customCount]="";sendJson("{\"ok\":false,\"msg\":\"falha LittleFS\"}");return;}
   clearCache();
   sendJson("{\"ok\":true}");
 }
 
 void handleDel() {
+  if(!HBList::mounted){sendJson("{\"ok\":false,\"msg\":\"LittleFS indisponivel\"}");return;}
   if (!originOk()) { sendJson("{\"ok\":false,\"msg\":\"origin\"}"); return; }
   String d = server.arg("domain");
   d.trim();
@@ -460,7 +476,7 @@ void handleDel() {
     if (customArr[i] == d) {
       for (int k = i; k < customCount - 1; k++) customArr[k] = customArr[k + 1];
       customCount--;
-      if(!saveCustomToPrefs()){loadCustomFromPrefs();sendJson("{\"ok\":false,\"msg\":\"falha NVS\"}");return;}
+      if(!persistPolicy(exportPolicy())){for(int k=customCount;k>i;k--)customArr[k]=customArr[k-1];customArr[i]=d;customCount++;sendJson("{\"ok\":false,\"msg\":\"falha LittleFS\"}");return;}
       clearCache();
       break;
     }
@@ -474,9 +490,9 @@ void handleDnsCfg() {
   if(!a.fromString(d1)||!b.fromString(d2)||!uint32_t(a)||!uint32_t(b)||
      a==WiFi.localIP()||b==WiFi.localIP()||a[0]>=224||b[0]>=224||a[0]==127||b[0]==127){
     sendJson("{\"ok\":false,\"msg\":\"DNS invalido\"}");return;}
-  if(prefs.putString("dns1",d1)!=d1.length()||prefs.putString("dns2",d2)!=d2.length()){
-    sendJson("{\"ok\":false,\"msg\":\"falha NVS\"}");return;}
-  cfgDns1=d1;cfgDns2=d2;clearCache();sendJson("{\"ok\":true}");
+  String old1=cfgDns1,old2=cfgDns2;cfgDns1=d1;cfgDns2=d2;
+  if(!persistPolicy(exportPolicy())){cfgDns1=old1;cfgDns2=old2;sendJson("{\"ok\":false,\"msg\":\"falha LittleFS\"}");return;}
+  clearCache();HBTls::close();sendJson("{\"ok\":true}");
 }
 
 void handleScan() {
@@ -531,6 +547,7 @@ void handleReboot() {
   ESP.restart();
 }
 
+#include "maintenance_web.h"
 void setupWebServer() {
   static const char *headers[]={"Origin","X-HomeBlock"};
   server.collectHeaders(headers,2);
@@ -582,6 +599,7 @@ void setupWebServer() {
     handleSave();
   });
 
+  registerMaintenance();
   server.onNotFound([]() {
     if (mode == MODE_SETUP) {
       server.sendHeader("Location", "http://192.168.4.1/");
@@ -653,6 +671,10 @@ void setup() {
   if(storageOk)loadConfig();
   else Serial.println("NVS indisponivel; configuracao bloqueada");
   if(storageOk)loadCustomFromPrefs();
+  if(psramFound()){auto *p=(CacheEntry*)heap_caps_calloc(CACHE_SLOTS,sizeof(CacheEntry),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);if(p){cache=p;cacheSlots=CACHE_SLOTS;}}
+  // Normaliza entradas antigas que eram menos estritamente validadas.
+  int w=0;for(int i=0;i<customCount;i++){String d=customArr[i];if(normalize(d))customArr[w++]=d;}customCount=w;
+  HBList::begin();loadPolicy();
 
   for (int i = 0; i < BLOCKLIST_COUNT; i++) sortedList[i] = BLOCKLIST[i];
   qsort(sortedList, BLOCKLIST_COUNT, sizeof(const char *), cmpCstr);
@@ -672,6 +694,9 @@ void setup() {
 
 void loop() {
   server.handleClient();
+  maintenanceTick();
+  HBTelemetry::tick(HBList::mounted,stTotal,stBlocked);
+  if(HBList::changed.exchange(false))clearCache();
 
   if (mode == MODE_SETUP) {
     portalDns.processNextRequest();
@@ -682,7 +707,7 @@ void loop() {
   if (ledOffAt && millis() > ledOffAt) { digitalWrite(LED_BUILTIN, LOW); ledOffAt = 0; }
 
   if (WiFi.status() != WL_CONNECTED) {
-    if (mode == MODE_RUNNING) { dnsSock.stop();tcpDns.end();MDNS.end();clearCache();mode = MODE_CONNECTING; wifiFailStart = millis(); }
+    if (mode == MODE_RUNNING) { dnsSock.stop();tcpDns.end();MDNS.end();HBTls::close();clearCache();mode = MODE_CONNECTING; wifiFailStart = millis(); }
     if (millis() - wifiFailStart > RECOVERY_MS) startSetupPortal();
     delay(20);
     return;
@@ -690,6 +715,8 @@ void loop() {
 
   if (mode != MODE_RUNNING) {
     mode = MODE_RUNNING;
+    HBTelemetry::reconnects++;
+    configTime(0,0,"162.159.200.1","216.239.35.0");
     Serial.printf("Conectado! IP: %s\n", WiFi.localIP().toString().c_str());
     Serial.printf("Painel: http://%s\n",WiFi.localIP().toString().c_str());
     if (!dnsSock.begin(DNS_PORT)){Serial.println("ERRO: porta 53 ocupada!");mode=MODE_CONNECTING;delay(1000);return;}
@@ -697,6 +724,7 @@ void loop() {
     if (MDNS.begin("homeblock")) MDNS.addService("http", "tcp", 80);
   }
 
+  if(autoLists&&!HBList::busy&&time(nullptr)>1700000000&&(HBList::lastAttempt==0||millis()-HBList::lastAttempt>=86400000UL))HBList::request();
   static uint8_t buf[MAX_DNS_PKT];
   int n=dnsSock.parsePacket();
   if(n>0){
