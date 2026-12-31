@@ -57,7 +57,7 @@ Nenhum bloqueador DNS (nem Pi-hole, nem AdGuard Home) remove os anúncios de ví
 6. Se LittleFS não estiver montado e a partição estiver vazia/descartável, digite `FS INIT` pelo serial USB (formatação explícita). Conecte à rede **`HomeBlock-Setup`** (senha aleatória exibida no serial) → `http://192.168.4.1` → configure Wi‑Fi 2.4 GHz + **IP fixo**
 7. O ESP32 reinicia e imprime no serial a **senha do painel** (usuário `admin`) — anote
 8. **Antes de alterar o roteador**, teste a resolução em apenas um computador (veja guia). Após homologação, configure o DNS do DHCP; mantenha plano de reversão.
-9. Abra `http://<IP-do-ESP32>/` — o navegador pede login (`admin` + senha do serial)
+9. Abra o endereço IP do ESP32 no navegador, usando `http://` seguido do IP informado no monitor serial (exemplo: `http://192.168.1.50/`). Faça login com o usuário `admin` e a senha exibida no serial. O IP do exemplo é ilustrativo; use o endereço real da sua placa.
 
 O guia completo, com configuração por aparelho (Windows, Android, iPhone, Smart TV) e solução de problemas, está em **[HomeBlock-GUIA.md](HomeBlock-GUIA.md)**.
 
