@@ -10,7 +10,8 @@ Filtra anúncios, rastreadores e telemetria em **toda a rede de casa** — celul
 ## ✨ O que ele faz
 
 - **Servidor DNS na porta 53** — domínios de anúncio recebem `0.0.0.0` na hora; o resto é encaminhado ao DNS de saída (Google/Cloudflare/Quad9, configurável) com cache
-- **133 redes de anúncio embutidas** — doubleclick, googlesyndication, taboola, criteo, telemetria de Samsung/LG/Roku/Windows, AdMob, etc.
+- **145 redes de anúncio embutidas** — doubleclick, googlesyndication, taboola, criteo, telemetria de Samsung/LG/Roku/Windows, AdMob, etc.
+- **Zero configuração para quem conecta** — o roteador entrega o HomeBlock por DHCP e ainda bloqueia as fugas de DNS (DoH do Chrome, DNS privado do Android, iCloud Private Relay) para que nenhum aparelho escape do bloqueio
 - **Painel web em português** — estatísticas ao vivo, últimos bloqueios, domínios personalizados (bloqueie apps inteiros, ex.: `tiktokcdn.com`), troca de DNS de saída
 - **Zero bibliotecas externas** — apenas o core `esp32 by Espressif Systems`
 - **Robusto 24/7** — IP fixo, reconexão automática e recuperação: 5 min sem Wi‑Fi → reabre a rede de configuração
@@ -41,7 +42,7 @@ O guia completo, com configuração por aparelho (Windows, Android, iPhone, Smar
 
 ```
 ├── HomeBlock.ino      # Núcleo: servidor DNS, encaminhamento com cache, API/painel, Wi-Fi
-├── blocklist.h        # 133 domínios de anúncio embutidos (edite e regrava)
+├── blocklist.h        # 145 domínios de anúncio embutidos (edite e regrava)
 └── web_pages.h        # Páginas web (setup + painel) em HTML/CSS/JS puro
 ```
 

@@ -5,7 +5,7 @@ Filtra anúncios, rastreadores e telemetria em **toda a rede de casa** — celul
 
 - ✅ Sem bibliotecas externas — só o core **esp32 by Espressif** da Arduino IDE
 - ✅ Painel web em português: estatísticas ao vivo, últimos bloqueios, domínios personalizados
-- ✅ Lista embutida com **133 redes de anúncio** (doubleclick, googlesyndication, taboola, telemetria Samsung/LG/Roku/Windows…) + quantos domínios você quiser adicionar
+- ✅ Lista embutida com **145 redes de anúncio** (doubleclick, googlesyndication, taboola, telemetria Samsung/LG/Roku/Windows…) + quantos domínios você quiser adicionar
 - ✅ Cache de respostas DNS + recuperação automática (5 min sem Wi‑Fi → abre rede de configuração)
 
 ---
@@ -77,6 +77,8 @@ Substitua `192.168.1.53` pelo IP fixo que escolheu.
 3. **DNS Primário:** `192.168.1.53` · **DNS Secundário:** deixe em branco (ou repita o mesmo IP).
 4. Salve e reconecte os aparelhos ao Wi‑Fi (ou reinicie o roteador).
 
+Depois disso, **qualquer aparelho que conectar no Wi‑Fi já nasce bloqueado, sem configurar nada** — o roteador entrega o HomeBlock como DNS automaticamente. O firmware ainda bloqueia as "fugas" de DNS (DoH do Chrome, DNS privado do Android, iCloud Private Relay), então os aparelhos não conseguem ignorar o filtro por conta própria.
+
 Se o roteador da operadora travar o DNS, configure por aparelho:
 
 <details><summary><b>Windows 10/11</b></summary>
@@ -119,6 +121,7 @@ Se o roteador da operadora travar o DNS, configure por aparelho:
 - **Não abre o painel:** confira o IP no roteador (lista de clientes DHCP) e use `http://homeblock.local`.
 - **Anúncios continuam num site específico:** descubra o domínio do anúncio (extensão uBlock mostra) e adicione em "Domínios personalizados".
 - **Internet parou de funcionar:** o DNS de saída pode estar errado — entre no painel e corrija, ou aponte o aparelho de volta para `8.8.8.8` temporariamente.
+- **Celular perdeu a internet ao conectar:** provavelmente está com **DNS particular (Private DNS) no modo estrito** configurado para um servidor (ex.: dns.google). Como o HomeBlock bloqueia esse servidor para ninguém fugir do filtro, desative a opção em **Configurações → Rede → DNS particular** (deixe Automático ou Desativado).
 - **Troquei de rede/senha:** desligue o ESP32, espere 5 min a partir da ligação com a rede antiga ausente → a rede `HomeBlock-Setup` abre para reconfigurar.
 - **Quero zerar tudo:** na Arduino IDE, grave o sketch de exemplo *Preferences → StartClear* ou apague a partição NVS; ou simplesmente reconfigure os campos no portal.
 
@@ -127,7 +130,7 @@ Se o roteador da operadora travar o DNS, configure por aparelho:
 | Arquivo | Conteúdo |
 |---|---|
 | `HomeBlock.ino` | Núcleo: servidor DNS (porta 53), encaminhamento com cache, API/painel web, Wi‑Fi com IP fixo e recuperação |
-| `blocklist.h` | Os 133 domínios embutidos — edite e regrava para mudar o que é bloqueado por padrão |
+| `blocklist.h` | Os 145 domínios embutidos — edite e regrava para mudar o que é bloqueado por padrão |
 | `web_pages.h` | As duas páginas web (setup e painel) em HTML/CSS/JS puro |
 
 Ideias de evolução: sincronizar listas maiores por HTTP (estilo AdGuard), DoH criptografado, login no painel, estatísticas salvas em flash, controle parental por horário (o projeto DáUmBlock é uma ótima referência de como fazer tudo isso).

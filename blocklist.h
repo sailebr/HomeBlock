@@ -157,6 +157,20 @@ const char *const BLOCKLIST[] = {
   "settings-win.data.microsoft.com",
   "vortex.data.microsoft.com",
 
+  // ---- Fugas de DNS (impedem o aparelho de ignorar o bloqueio) ----
+  "use-application-dns.net",      // sinal oficial: desliga o DoH automático do navegador
+  "dns.google",                   // Google DoH/DoT (Chrome "DNS seguro", Android "DNS particular")
+  "dns.google.com",               // Google DoH (endpoint alternativo)
+  "cloudflare-dns.com",           // Cloudflare 1.1.1.1 DoH/DoT
+  "dns.quad9.net",                // Quad9 DoH
+  "dns.adguard.com",              // AdGuard DNS DoH
+  "dns.nextdns.io",               // NextDNS DoH
+  "doh.opendns.com",              // OpenDNS DoH
+  "dns.sb",                       // DNS.sb DoH
+  "doh.cleanbrowsing.org",        // CleanBrowsing DoH
+  "mask.icloud.com",              // iCloud Private Relay (desvia tudo do DNS da casa)
+  "mask-h2.icloud.com",
+
   // ---- Anúncios regionais (RU/Ásia) ----
   "an.yandex.ru",
   "pos.baidu.com"
