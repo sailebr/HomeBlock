@@ -5,9 +5,9 @@ Filtra anúncios, rastreadores e telemetria em **toda a rede de casa** — celul
 
 - ✅ Sem bibliotecas externas — só o core **esp32 by Espressif** da Arduino IDE
 - ✅ Painel web em português, **protegido por login** (HTTP Basic Auth): estatísticas ao vivo, últimos bloqueios, domínios personalizados
-- ✅ Lista embutida com **145 redes de anúncio** (doubleclick, googlesyndication, taboola, telemetria Samsung/LG/Roku/Windows…) + quantos domínios você quiser adicionar
-- ✅ Cache de respostas DNS com **TTL decrementado**, `SERVFAIL` correto quando o upstream cai, validação de sub-rede e de origem
-- ✅ Recuperação automática: **5 min sem Wi‑Fi → reabre a rede de configuração** (agora com senha)
+- ✅ Lista embutida com **145 redes de anúncio** (doubleclick, googlesyndication, taboola, telemetria Samsung/LG/Roku/Windows…) + até 150 domínios personalizados
+- ✅ Cache conservador de respostas positivas com **TTL decrementado em todos os registros**, `SERVFAIL` correto quando o upstream cai, validação de sub-rede e de origem
+- ✅ Recuperação automática: **5 min sem Wi‑Fi → reabre a rede de configuração** (senha aleatória; AP expira em 15 minutos)
 
 ---
 
@@ -59,3 +59,40 @@ Grave o firmware no ESP32 uma vez e configure o uBlock/SmartTube nos aparelhos u
 
 1. Alimente o ESP32 num carregador USB ou na porta USB do roteador.
 2. Abra o **Serial Monitor** da Arduino IDE em **115200 baud**. Você verá algo assim:
+
+```
+HomeBlock 1.0 R02 iniciado.
+Modo setup: HomeBlock-Setup | senha: [senha exclusiva de 32 caracteres]
+Painel web (RUNNING): usuario=admin senha=[outra senha exclusiva]
+```
+
+3. Conecte à rede HomeBlock-Setup com a senha exibida e abra http://192.168.4.1/ diretamente. Não compartilhe senhas nem logs. Senha antiga derivada do MAC deixa de funcionar.
+4. Selecione Wi-Fi 2.4 GHz, senha e IP fixo válido (fora do pool de DHCP) ou use reserva DHCP no roteador. Aguarde o reinício.
+5. Abra http://homeblock.local/ (ou o IP) na LAN e use a senha administrativa nova. Se o AP expirar, reinicie a placa fisicamente.
+
+## 3. Homologar antes de alterar a rede
+
+No Windows, substitua o IP exemplo pelo endereço real do ESP32:
+
+```powershell
+nslookup example.com 192.168.1.53
+nslookup doubleclick.net 192.168.1.53
+Resolve-DnsName example.com -Server 192.168.1.53 -TcpOnly
+```
+
+Verifique resolução normal, bloqueio e contadores. Configure DNS manual em um único cliente por 24–48 horas, teste reboot, perda de Wi-Fi, bloqueios e retorno. Se algo falhar, restaure DNS automático anterior. Só depois altere DHCP no roteador. Não abra portas 53 ou 80 para a internet. DNS alternativo público pode ignorar o filtro; redundância requer outro DNS filtrante. IPv6, DoH privado e VPN precisam de configuração independente no roteador.
+
+## 4. Compilar pelo PlatformIO
+
+Instale PlatformIO (ou a extensão VS Code), abra a pasta do projeto e execute `pio run`. O ambiente esp32-s3-n16r8 é para a placa N16R8; confirme o modelo e a porta antes de gravar. Não execute erase_flash se quiser preservar NVS. Faça backup da configuração e anote senhas antes de atualizar; migração R02 gera nova senha curta ou antiga inexistente.
+
+## 5. Limitações
+
+O painel usa HTTP Basic, sem HTTPS; DNS upstream sem criptografia. Não exponha a rede de configuração nem portas à internet. Listas e DNS não garantem bloqueio de todos anúncios. A implantação só deve ocorrer após homologação dos ensaios em docs/CHECKIN-R02.md.
+
+## Atualização HomeBlock 1.0 R03
+
+A R03 adiciona LittleFS, cache em PSRAM, listas externas, permissões, DNS-over-TLS,
+estatísticas por IP, backup de políticas, OTA com autorização USB e histórico de saúde.
+Leia [o guia R03](docs/HOMEBlock-R03.md) antes de atualizar sua placa.
+A seção R02 acima é histórica; prevalecem as instruções R03 para esta revisão.

@@ -25,3 +25,8 @@ Thumbs.db
 
 # Ambiente (se um dia usar)
 .env
+
+.pio/
+
+__pycache__/
+*.pyc
