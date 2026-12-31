@@ -89,3 +89,10 @@ Instale PlatformIO (ou a extensão VS Code), abra a pasta do projeto e execute `
 ## 5. Limitações
 
 O painel usa HTTP Basic, sem HTTPS; DNS upstream sem criptografia. Não exponha a rede de configuração nem portas à internet. Listas e DNS não garantem bloqueio de todos anúncios. A implantação só deve ocorrer após homologação dos ensaios em docs/CHECKIN-R02.md.
+
+## Atualização HomeBlock 1.0 R03
+
+A R03 adiciona LittleFS, cache em PSRAM, listas externas, permissões, DNS-over-TLS,
+estatísticas por IP, backup de políticas, OTA com autorização USB e histórico de saúde.
+Leia [o guia R03](docs/HOMEBlock-R03.md) antes de atualizar sua placa.
+A seção R02 acima é histórica; prevalecem as instruções R03 para esta revisão.
