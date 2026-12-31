@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="852" viewBox="0 0 860 852" font-family="system-ui,-apple-system,Segoe UI,sans-serif">
+  <defs>
+    <linearGradient id="btn" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4f6df5"/><stop offset="1" stop-color="#7c4ff5"/>
+    </linearGradient>
+  </defs>
+  <rect width="860" height="852" fill="#0f1220"/>
+
+  <!-- Título -->
+  <text x="22" y="40" font-size="22" font-weight="700" fill="#e8eaf6">🛡️ HomeBlock</text>
+  <text x="22" y="62" font-size="13.5" fill="#9aa3c7">bloqueando anúncios desde 0d 2h 14m</text>
+
+  <!-- Cartões de estatística -->
+  <g>
+    <rect x="22" y="80" width="264" height="86" rx="14" fill="#1a1f36"/>
+    <text x="40" y="106" font-size="12" fill="#9aa3c7" letter-spacing="0.6">CONSULTAS DNS</text>
+    <text x="40" y="144" font-size="30" font-weight="700" fill="#e8eaf6">4837</text>
+
+    <rect x="298" y="80" width="264" height="86" rx="14" fill="#1a1f36"/>
+    <text x="316" y="106" font-size="12" fill="#9aa3c7" letter-spacing="0.6">BLOQUEADAS</text>
+    <text x="316" y="144" font-size="30" font-weight="700" fill="#7dff9b">1296</text>
+
+    <rect x="574" y="80" width="264" height="86" rx="14" fill="#1a1f36"/>
+    <text x="592" y="106" font-size="12" fill="#9aa3c7" letter-spacing="0.6">TAXA DE BLOQUEIO</text>
+    <text x="592" y="144" font-size="30" font-weight="700" fill="#e8eaf6">27%</text>
+  </g>
+
+  <!-- Cartão dispositivo -->
+  <rect x="22" y="182" width="816" height="68" rx="14" fill="#1a1f36"/>
+  <text x="40" y="208" font-size="12" fill="#9aa3c7" letter-spacing="0.6">DISPOSITIVO</text>
+  <g font-size="12" fill="#e8eaf6">
+    <rect x="40" y="220" width="148" height="24" rx="12" fill="#12162b"/>
+    <text x="52" y="236">Wi-Fi: MinhaRede_2G</text>
+    <rect x="196" y="220" width="118" height="24" rx="12" fill="#12162b"/>
+    <text x="208" y="236">IP: 192.168.1.53</text>
+    <rect x="322" y="220" width="212" height="24" rx="12" fill="#12162b"/>
+    <text x="334" y="236">DNS de saída: 8.8.8.8 · 1.1.1.1</text>
+    <rect x="542" y="220" width="182" height="24" rx="12" fill="#12162b"/>
+    <text x="554" y="236">Lista embutida: 145 domínios</text>
+  </g>
+
+  <!-- Cartão últimos bloqueios -->
+  <rect x="22" y="266" width="816" height="216" rx="14" fill="#1a1f36"/>
+  <text x="40" y="292" font-size="12" fill="#9aa3c7" letter-spacing="0.6">ÚLTIMOS BLOQUEIOS</text>
+  <g font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12.5" fill="#9aa3c7">
+    <text x="40" y="318">⛔ moatads.com — 0d 2h 7m</text>
+    <text x="40" y="340">⛔ criteo.com — 0d 2h 8m</text>
+    <text x="40" y="362">⛔ adtechus.com — 0d 2h 9m</text>
+    <text x="40" y="384">⛔ ad.samsungads.com — 0d 2h 10m</text>
+    <text x="40" y="406">⛔ an.facebook.com — 0d 2h 11m</text>
+    <text x="40" y="428">⛔ ads.youtube.com — 0d 2h 12m</text>
+    <text x="40" y="450">⛔ pagead2.googlesyndication.com — 0d 2h 13m</text>
+    <text x="40" y="472">⛔ pubads.g.doubleclick.net — 0d 2h 13m</text>
+  </g>
+
+  <!-- Cartão domínios personalizados -->
+  <rect x="22" y="496" width="816" height="152" rx="14" fill="#1a1f36"/>
+  <text x="40" y="522" font-size="12" fill="#9aa3c7" letter-spacing="0.6">DOMÍNIOS PERSONALIZADOS (2)</text>
+  <g>
+    <rect x="40" y="536" width="620" height="38" rx="9" fill="#12162b" stroke="#2c3357"/>
+    <text x="52" y="560" font-size="13" fill="#6b7396">ex.: ads.exemplo.com.br</text>
+    <rect x="672" y="536" width="150" height="38" rx="9" fill="url(#btn)"/>
+    <text x="715" y="560" font-size="13" font-weight="600" fill="#ffffff" text-anchor="middle">Adicionar</text>
+
+    <rect x="40" y="584" width="782" height="24" rx="8" fill="#12162b"/>
+    <text x="52" y="600" font-size="12.5" fill="#e8eaf6">ads.exemplo.com.br</text>
+    <text x="802" y="600" font-size="12.5" font-weight="700" fill="#ff7d7d" text-anchor="end">remover</text>
+    <rect x="40" y="614" width="782" height="24" rx="8" fill="#12162b"/>
+    <text x="52" y="630" font-size="12.5" fill="#e8eaf6">tiktokcdn.com</text>
+    <text x="802" y="630" font-size="12.5" font-weight="700" fill="#ff7d7d" text-anchor="end">remover</text>
+  </g>
+
+  <!-- Cartão DNS de saída -->
+  <rect x="22" y="662" width="816" height="122" rx="14" fill="#1a1f36"/>
+  <text x="40" y="688" font-size="12" fill="#9aa3c7" letter-spacing="0.6">DNS DE SAÍDA (UPSTREAM)</text>
+  <g>
+    <rect x="40" y="702" width="280" height="38" rx="9" fill="#12162b" stroke="#2c3357"/>
+    <text x="52" y="726" font-size="13" fill="#e8eaf6">8.8.8.8</text>
+    <rect x="332" y="702" width="280" height="38" rx="9" fill="#12162b" stroke="#2c3357"/>
+    <text x="344" y="726" font-size="13" fill="#e8eaf6">1.1.1.1</text>
+    <rect x="624" y="702" width="120" height="38" rx="9" fill="url(#btn)"/>
+    <text x="684" y="726" font-size="13" font-weight="600" fill="#ffffff" text-anchor="middle">Salvar</text>
+    <text x="40" y="768" font-size="12" fill="#9aa3c7">Sugestões: 8.8.8.8 / 1.1.1.1 (Google) · 1.0.0.1 / 9.9.9.9 (alternativos)</text>
+  </g>
+
+  <!-- Botão reiniciar -->
+  <rect x="22" y="800" width="182" height="42" rx="9" fill="#ff5566"/>
+  <text x="113" y="826" font-size="14" font-weight="600" fill="#ffffff" text-anchor="middle">Reiniciar ESP32</text>
+</svg>
