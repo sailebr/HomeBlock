@@ -17,6 +17,16 @@ Filtra anúncios, rastreadores e telemetria em **toda a rede de casa** — celul
 - **Robusto 24/7** — IP fixo, reconexão automática e recuperação: 5 min sem Wi‑Fi → reabre a rede de configuração
 - **Bloqueio por sufixo** — bloquear `doubleclick.net` derruba também `pubads.g.doubleclick.net`, e o IPv6 (AAAA) é bloqueado junto para não haver escape
 
+## 🖥️ Interface
+
+**Painel** (`http://homeblock.local` ou o IP fixo) — estatísticas ao vivo, últimos bloqueios, domínios personalizados e DNS de saída:
+
+<p align="center"><img src="docs/painel.svg" alt="Painel web do HomeBlock" width="820"></p>
+
+Na primeira ligada, o ESP32 abre a rede `HomeBlock-Setup` com um assistente de configuração no navegador:
+
+<p align="center"><img src="docs/setup.svg" alt="Assistente de configuração do HomeBlock" width="400"></p>
+
 ## 📦 Anúncios do YouTube — a verdade honesta
 
 | Tipo | Bloqueado via DNS? |
