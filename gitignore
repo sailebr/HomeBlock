@@ -1,0 +1,27 @@
+# Build artifacts (Arduino/ESP32)
+build/
+*.bin
+*.elf
+*.hex
+*.map
+*.ino.bin
+*.ino.elf
+*.ino.partitions.bin
+*.ino.backup
+*.ino.save
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Sistema operacional
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Ambiente (se um dia usar)
+.env
