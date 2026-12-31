@@ -1,6 +1,7 @@
 // ============================================================
-//  Páginas web do HomeBlock (em arquivo separado para não
-//  conflitar com o gerador de protótipos do Arduino CLI)
+//  Páginas web do HomeBlock
+//  Mudança: BUG-01 corrigido (SSID não é mais interpolado em
+//  atributo onclick — usa índice + array global).
 // ============================================================
 
 #pragma once
@@ -33,12 +34,18 @@ button{margin-top:20px;width:100%;padding:12px;border:0;border-radius:9px;backgr
 <label>Máscara (normalmente 255.255.255.0)</label><input id="mask" value="255.255.255.0">
 </div>
 <button onclick="save()">Salvar e conectar</button>
-<p class="hint">Depois de salvar, o ESP32 reinicia e entra na sua rede. Anote o IP fixo: será o endereço de DNS dos aparelhos da casa.</p>
+<p class="hint">Depois de salvar, o ESP32 reinicia e entra na sua rede. Anote o IP fixo: será o endereço de DNS dos aparelhos da casa.<br><br>A senha do painel (usuário admin) é mostrada na saída serial do ESP32 a cada boot — conecte um terminal serial se precisar consultá-la.</p>
 <script>
+let NETLIST=[];
+function esc(s){return s.replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));}
+function pick(i){document.getElementById('ssid').value=NETLIST[i];}
 async function scan(){
   document.getElementById('nets').innerHTML='Procurando…';
-  const r=await fetch('/api/scan');const j=await r.json();
-  document.getElementById('nets').innerHTML=(j.nets||[]).map(n=>`<div class="net" onclick="document.getElementById('ssid').value='${n}'">${n}</div>`).join('')||'Nada encontrado';
+  try {
+    const r=await fetch('/api/scan');const j=await r.json();
+    NETLIST=j.nets||[];
+    document.getElementById('nets').innerHTML=NETLIST.map((n,i)=>`<div class="net" onclick="pick(${i})">${esc(n)}</div>`).join('')||'Nada encontrado';
+  } catch(e){ document.getElementById('nets').innerHTML='Erro ao procurar'; }
 }
 async function save(){
   const s=document.getElementById('ssid').value.trim();
