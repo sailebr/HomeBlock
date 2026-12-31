@@ -145,7 +145,11 @@ const char *const BLOCKLIST[] = {
   "lgadstv.com",                  // anúncios em TVs LG
   "lgsmartad.com",                // anúncios em TVs LG
   "samsungads.com",               // anúncios em TVs Samsung
+  "smetrics.samsung.com",          // telemetria Samsung (Adobe Analytics)
+  "smetrics.samsung.com.br",       // telemetria Samsung Brasil
   "ads.roku.com",                 // anúncios em Roku
+  "imageads.roku.com",             // imagens de anúncios Roku
+  "logging.roku.com",              // telemetria Roku
   "iadsdk.apple.com",             // anúncios em apps Apple
 
   // ---- Telemetria de sistema ----
