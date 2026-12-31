@@ -5,7 +5,7 @@ Filtra anúncios, rastreadores e telemetria em **toda a rede de casa** — celul
 
 - ✅ Sem bibliotecas externas — só o core **esp32 by Espressif** da Arduino IDE
 - ✅ Painel web em português: estatísticas ao vivo, últimos bloqueios, domínios personalizados
-- ✅ Lista embutida com **129 redes de anúncio** (doubleclick, googlesyndication, taboola, telemetria Samsung/LG/Roku/Windows…) + quantos domínios você quiser adicionar
+- ✅ Lista embutida com **133 redes de anúncio** (doubleclick, googlesyndication, taboola, telemetria Samsung/LG/Roku/Windows…) + quantos domínios você quiser adicionar
 - ✅ Cache de respostas DNS + recuperação automática (5 min sem Wi‑Fi → abre rede de configuração)
 
 ---
@@ -127,7 +127,7 @@ Se o roteador da operadora travar o DNS, configure por aparelho:
 | Arquivo | Conteúdo |
 |---|---|
 | `HomeBlock.ino` | Núcleo: servidor DNS (porta 53), encaminhamento com cache, API/painel web, Wi‑Fi com IP fixo e recuperação |
-| `blocklist.h` | Os 129 domínios embutidos — edite e regrava para mudar o que é bloqueado por padrão |
+| `blocklist.h` | Os 133 domínios embutidos — edite e regrava para mudar o que é bloqueado por padrão |
 | `web_pages.h` | As duas páginas web (setup e painel) em HTML/CSS/JS puro |
 
 Ideias de evolução: sincronizar listas maiores por HTTP (estilo AdGuard), DoH criptografado, login no painel, estatísticas salvas em flash, controle parental por horário (o projeto DáUmBlock é uma ótima referência de como fazer tudo isso).
