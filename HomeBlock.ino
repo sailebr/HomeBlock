@@ -34,14 +34,24 @@
 #include <DNSServer.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
+#include <esp_system.h>
+#include "dns_protocol.h"
 #include "blocklist.h"
 #include "web_pages.h"
 
 // ------------------ Constantes ------------------
 #define DNS_PORT         53
-#define MAX_DNS_PKT      1232      // cabe em MTU com folga (era 512)
+#define MAX_DNS_PKT      4096      // limite TCP
+#define MAX_UDP_PKT      1232
+#define HB_REVISION      "1.0 R02"
+#ifndef HB_COMMIT_TOKEN
+#define HB_COMMIT_TOKEN sem-git
+#endif
+#define HB_STRINGIFY1(x) #x
+#define HB_STRINGIFY(x) HB_STRINGIFY1(x)
+#define HB_COMMIT HB_STRINGIFY(HB_COMMIT_TOKEN)
 #define BLOCK_TTL        60        // TTL da resposta 0.0.0.0 (segundos)
-#define FWD_TIMEOUT_MS   400       // timeout por upstream (era 1200)
+#define FWD_TIMEOUT_MS   1200       // timeout por upstream (era 1200)
 #define MAX_CUSTOM       150       // domínios personalizados
 #define CACHE_SLOTS      8         // entradas de cache (era 16; poupa RAM)
 #define RECOVERY_MS      300000UL  // 5 min sem Wi-Fi -> abre rede de setup
@@ -54,6 +64,11 @@
 Preferences prefs;
 WebServer  server(80);
 WiFiUDP    dnsSock;   // recebe as consultas DNS (porta 53)
+WiFiServer tcpDns(DNS_PORT);
+WiFiClient *activeTcp = nullptr;
+IPAddress activeIp;
+uint16_t activePort = 0;
+uint16_t activeUdpLimit=512;
 WiFiUDP    fwdSock;   // encaminha consultas ao DNS de saída
 DNSServer  portalDns; // só no modo setup (portal cativo)
 
@@ -61,7 +76,11 @@ DNSServer  portalDns; // só no modo setup (portal cativo)
 String  cfgSsid = "", cfgPass = "", cfgDns1 = "8.8.8.8", cfgDns2 = "1.1.1.1";
 bool    cfgStatic = false;
 IPAddress cfgIp, cfgGw, cfgMask;
-String  cfgUser = "admin", cfgPassWeb = "";
+String  cfgUser = "admin", cfgPassWeb = "", cfgPassAP = "";
+bool storageOk = false;
+uint32_t setupStarted = 0;
+uint32_t lastAuthFail = 0;
+uint8_t authFailures = 0;
 
 // ------------------ Domínios personalizados ------------------
 String customArr[MAX_CUSTOM];
@@ -81,13 +100,12 @@ const char *sortedList[BLOCKLIST_COUNT];
 
 // Cache de respostas DNS
 struct CacheEntry {
-  char     name[130];
+  char     name[256];
   uint16_t qtype;
   uint32_t insertedAt;   // momento da inserção (para decrementar TTL)
-  uint32_t origTtl;      // TTL original (segundos)
-  uint32_t expires;      // quando expira (millis)
+  uint32_t ttlMs;       // duração máxima de cache
   uint16_t len;
-  uint8_t  data[MAX_DNS_PKT];
+  uint8_t  data[MAX_UDP_PKT];
 };
 CacheEntry cache[CACHE_SLOTS];
 uint8_t cacheNext = 0;
@@ -123,22 +141,60 @@ bool sameSubnet(const IPAddress &a, const IPAddress &b, const IPAddress &m) {
 // ============================================================
 //  Auth + defesa CSRF
 // ============================================================
+bool lanPeer(const IPAddress &peer) {
+  IPAddress own=WiFi.localIP(), mask=WiFi.subnetMask();
+  return WiFi.status()==WL_CONNECTED && uint32_t(own)!=0 && uint32_t(mask)!=0 &&
+    uint32_t(peer)!=0 && peer[0]!=127 && peer[0]<224 && peer!=own && sameSubnet(peer,own,mask);
+}
+bool setupPeer() {
+  return mode==MODE_SETUP && sameSubnet(server.client().remoteIP(),WiFi.softAPIP(),IPAddress(255,255,255,0));
+}
+bool validHost() {
+  String h=server.hostHeader(); h.toLowerCase();
+  String ip=(mode==MODE_SETUP?WiFi.softAPIP():WiFi.localIP()).toString();
+  return h==ip||h==ip+":80"||(mode==MODE_RUNNING&&(h=="homeblock.local"||h=="homeblock.local:80"));
+}
 bool requireAuth() {
-  if (mode == MODE_SETUP) return true;   // AP já é WPA2; não trava o setup
-  if (server.authenticate(cfgUser.c_str(), cfgPassWeb.c_str())) return true;
-  server.requestAuthentication(BASIC_AUTH, "HomeBlock", "Login necessario");
-  return false;
+  if(mode!=MODE_RUNNING||!lanPeer(server.client().remoteIP())||!validHost()){
+    server.send(403,"text/plain","Acesso restrito");return false;
+  }
+  if(authFailures>=5 && millis()-lastAuthFail<30000UL){
+    server.send(429,"text/plain","Aguarde 30 segundos");return false;
+  }
+  if(millis()-lastAuthFail>=30000UL)authFailures=0;
+  server.sendHeader("Cache-Control","no-store");
+  server.sendHeader("X-Frame-Options","DENY");
+  server.sendHeader("X-Content-Type-Options","nosniff");
+  if(cfgPassWeb.length()>=16&&server.authenticate(cfgUser.c_str(),cfgPassWeb.c_str())){
+    authFailures=0;return true;
+  }
+  ++authFailures;lastAuthFail=millis();
+  server.requestAuthentication(BASIC_AUTH,"HomeBlock","Login necessario");return false;
 }
-
 bool originOk() {
-  String o = server.header("Origin");
-  if (!o.length()) return true;          // curl / apps / clientes antigos
-  String ipBase = "http://" + WiFi.localIP().toString();
-  if (o == ipBase) return true;
-  if (o == "http://homeblock.local") return true;
-  if (o == "http://homeblock.local:80") return true;
-  return false;
+  if(!validHost()||server.header("X-HomeBlock")!="1")return false;
+  String o=server.header("Origin");
+  String ip=(mode==MODE_SETUP?WiFi.softAPIP():WiFi.localIP()).toString();
+  return !o.length()||o=="http://"+ip||o=="http://"+ip+":80"||
+    (mode==MODE_RUNNING&&(o=="http://homeblock.local"||o=="http://homeblock.local:80"));
 }
+String randomPassword() {
+  char pw[33];
+  for(int i=0;i<4;++i)snprintf(pw+8*i,9,"%08lx",(unsigned long)esp_random());
+  return String(pw);
+}
+String jsonString(const String &s) {
+  String out="\"";
+  for(unsigned i=0;i<s.length();++i){
+    uint8_t c=s[i];
+    if(c=='"'||c=='\\'){out+='\\';out+=char(c);}
+    else if(c<32){char buf[7];snprintf(buf,sizeof buf,"\\u%04x",unsigned(c));out+=buf;}
+    else out+=char(c);
+  }
+  return out+"\"";
+}
+void clearCache(){for(auto &e:cache)e.name[0]=0;}
+
 
 // ============================================================
 //  Bloqueio
@@ -188,16 +244,19 @@ void loadCustomFromPrefs() {
   }
 }
 
-void saveCustomToPrefs() {
+bool saveCustomToPrefs() {
   String blob = "";
   for (int i = 0; i < customCount; i++) blob += customArr[i] + "\n";
-  prefs.putString("custom", blob);
+  if(!blob.length())return !prefs.isKey("custom")||prefs.remove("custom");
+  return prefs.putString("custom",blob)==blob.length();
 }
 
 bool validDomain(const String &d) {
-  if (d.length() < 4 || d.length() > 253) return false;
+  if (d.length() < 4 || d.length() > 253 || d[0]=='.' || d[d.length()-1]=='.') return false;
+  int label=0;
   for (char c : d) {
-    c = tolower(c);
+    c = tolower((unsigned char)c);
+    if(c=='.'){if(!label)return false;label=0;}else if(++label>63)return false;
     if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-'))
       return false;
   }
@@ -207,188 +266,107 @@ bool validDomain(const String &d) {
 // ============================================================
 //  Núcleo DNS
 // ============================================================
-bool parseQuestion(uint8_t *b, int len, char *out, size_t outSize,
-                   uint16_t *qtype, uint16_t *qclass, int *qEnd) {
-  if (len < 17) return false;
-  int i = 12;
-  size_t o = 0;
-  while (true) {
-    if (i >= len) return false;
-    uint8_t l = b[i];
-    if (l == 0) { i++; break; }
-    if (l & 0xC0) return false;
-    i++;
-    if (i + l > len) return false;
-    if (o + l + 2 > outSize) return false;
-    memcpy(out + o, b + i, l);
-    o += l;
-    out[o++] = '.';
-    i += l;
+bool replyToClientTo(const IPAddress &ip,uint16_t port,const uint8_t *data,int len){
+  if(!data||len<12||len>MAX_UDP_PKT||!port||!dnsSock.beginPacket(ip,port))return false;
+  return dnsSock.write(data,len)==size_t(len)&&dnsSock.endPacket()==1;
+}
+bool replyToClient(uint8_t *data,int len){
+  if(activeTcp){
+    uint8_t size[2];HB::w16(size,len);
+    return activeTcp->write(size,2)==2&&activeTcp->write(data,len)==size_t(len);
   }
-  if (o < 2) return false;
-  out[o - 1] = 0;
-  if (i + 4 > len) return false;
-  *qtype  = ((uint16_t)b[i] << 8) | b[i + 1];
-  *qclass = ((uint16_t)b[i + 2] << 8) | b[i + 3];
-  *qEnd = i + 4;
-  return true;
-}
-
-// Retorna offset após a seção de pergunta (ou -1 se inválido).
-int skipQuestion(const uint8_t *b, int len) {
-  if (len < 17) return -1;
-  int i = 12;
-  while (i < len) {
-    uint8_t l = b[i];
-    if (l == 0) { i++; break; }
-    if (l & 0xC0) return -1;
-    i += 1 + l;
+  if(len>activeUdpLimit){
+    char n[256];uint16_t t,c;int qEnd;
+    if(!HB::parseQuestion(data,len,n,sizeof n,&t,&c,&qEnd))return false;
+    HB::responseHeader(data,0,true);len=qEnd;
   }
-  if (i + 4 > len) return -1;
-  return i + 4;
+  return replyToClientTo(activeIp,activePort,data,len);
 }
-
-void replyToClientTo(const IPAddress &ip, uint16_t port, uint8_t *data, int len) {
-  dnsSock.beginPacket(ip, port);
-  dnsSock.write(data, len);
-  dnsSock.endPacket();
-}
-
-void replyToClient(uint8_t *data, int len) {
-  replyToClientTo(dnsSock.remoteIP(), dnsSock.remotePort(), data, len);
-}
-
-// Resposta "0.0.0.0" para A; vazia para AAAA/HTTPS/etc.
-void sendBlockResponse(uint8_t *buf, int qEnd, uint16_t qtype) {
-  if (qtype == 1) {
-    if (qEnd + 16 > MAX_DNS_PKT) return;
-    buf[2] = 0x81; buf[3] = 0x80;
-    buf[4] = 0; buf[5] = 1;                // QDCOUNT=1
-    buf[6] = 0; buf[7] = 1;                // ANCOUNT=1
-    buf[8] = 0; buf[9] = 0;                // NSCOUNT=0
-    buf[10] = 0; buf[11] = 0;              // ARCOUNT=0  (BUG-02)
-    uint8_t *a = buf + qEnd;
-    a[0] = 0xC0; a[1] = 0x0C;
-    a[2] = 0; a[3] = 1;
-    a[4] = 0; a[5] = 1;
-    a[6] = 0; a[7] = 0; a[8] = 0; a[9] = BLOCK_TTL;
-    a[10] = 0; a[11] = 4;
-    a[12] = 0; a[13] = 0; a[14] = 0; a[15] = 0;
-    replyToClient(buf, qEnd + 16);
-  } else {
-    buf[2] = 0x81; buf[3] = 0x80;
-    buf[4] = 0; buf[5] = 1;
-    buf[6] = 0; buf[7] = 0;
-    buf[8] = 0; buf[9] = 0;
-    buf[10] = 0; buf[11] = 0;              // ARCOUNT=0
-    replyToClient(buf, qEnd);
+void sendBlockResponse(uint8_t *buf,int qEnd,uint16_t qtype){
+  HB::responseHeader(buf,0,false,qtype==1?1:0);
+  if(qtype==1){
+    uint8_t *a=buf+qEnd;
+    const uint8_t ans[]={0xc0,0x0c,0,1,0,1,0,0,0,BLOCK_TTL,0,4,0,0,0,0};
+    memcpy(a,ans,sizeof ans);qEnd+=sizeof ans;
   }
+  replyToClient(buf,qEnd);
 }
+void sendServfail(uint8_t *buf,int qEnd){HB::responseHeader(buf,2);replyToClient(buf,qEnd);}
 
-void sendServfail(uint8_t *buf, int qEnd) {
-  buf[2] = 0x81;
-  buf[3] = 0x82;                            // RCODE=2 (SERVFAIL) (DNS-03)
-  buf[4] = 0; buf[5] = 1;                   // QDCOUNT=1 (eco)
-  buf[6] = 0; buf[7] = 0;
-  buf[8] = 0; buf[9] = 0;
-  buf[10] = 0; buf[11] = 0;                 // ARCOUNT=0 (BUG-02)
-  replyToClient(buf, qEnd);
-}
 
 // ============================================================
 //  Cache DNS
 // ============================================================
-CacheEntry *cacheFind(const char *name, uint16_t qtype) {
-  uint32_t now = millis();
-  for (int i = 0; i < CACHE_SLOTS; i++)
-    if (cache[i].name[0] && cache[i].qtype == qtype &&
-        now < cache[i].expires && strcmp(cache[i].name, name) == 0)
-      return &cache[i];
+CacheEntry *cacheFind(const char *name,uint16_t qtype){
+  for(auto &e:cache)if(e.name[0]&&e.qtype==qtype&&millis()-e.insertedAt<e.ttlMs&&strcmp(e.name,name)==0)return &e;
   return nullptr;
 }
-
-void cacheInsert(const char *name, uint16_t qtype, uint8_t *data, int len, int reqQEnd) {
-  CacheEntry &e = cache[cacheNext];
-  cacheNext = (cacheNext + 1) % CACHE_SLOTS;
-  strncpy(e.name, name, sizeof(e.name) - 1);
-  e.name[sizeof(e.name) - 1] = 0;
-  e.qtype = qtype;
-  e.len = (uint16_t)len;
-  memcpy(e.data, data, len);
-
-  // TTL da primeira resposta (offset +6, não +4 — BUG-03)
-  uint32_t ttl = 60;
-  uint16_t an = ((uint16_t)data[4] << 8) | data[5];
-  if (an > 0 && len >= reqQEnd + 10) {
-    uint32_t t = ((uint32_t)data[reqQEnd + 6] << 24) |
-                 ((uint32_t)data[reqQEnd + 7] << 16) |
-                 ((uint32_t)data[reqQEnd + 8] << 8)  |
-                 data[reqQEnd + 9];
-    if (t > 0) ttl = t;
-    if (ttl > 300) ttl = 300;
-  }
-  e.insertedAt = millis();
-  e.origTtl = ttl;
-  e.expires = millis() + ttl * 1000UL;
+void cacheInsert(const char *name,uint16_t qtype,uint8_t *data,int len){
+  uint32_t ttl;
+  if(len>MAX_UDP_PKT||!HB::cacheTtls(data,len,false,0,ttl))return;
+  CacheEntry &e=cache[cacheNext];cacheNext=(cacheNext+1)%CACHE_SLOTS;
+  strcpy(e.name,name);e.qtype=qtype;e.len=len;e.insertedAt=millis();e.ttlMs=ttl*1000UL;
+  memcpy(e.data,data,len);
 }
-
-// Serve a partir do cache, decrementando o TTL do primeiro answer.
-bool serveFromCache(CacheEntry *c, uint16_t reqId) {
-  static uint8_t out[MAX_DNS_PKT];
-  memcpy(out, c->data, c->len);
-  out[0] = (reqId >> 8) & 0xFF;
-  out[1] = reqId & 0xFF;
-
-  uint32_t elapsed = (millis() - c->insertedAt) / 1000;
-  uint32_t remain = (c->origTtl > elapsed) ? (c->origTtl - elapsed) : 1;
-  int ansStart = skipQuestion(out, c->len);
-  if (ansStart > 0 && c->len >= ansStart + 10) {
-    out[ansStart + 6] = (remain >> 24) & 0xFF;
-    out[ansStart + 7] = (remain >> 16) & 0xFF;
-    out[ansStart + 8] = (remain >> 8)  & 0xFF;
-    out[ansStart + 9] =  remain        & 0xFF;
-  }
-  replyToClient(out, c->len);
-  return true;
+bool serveFromCache(CacheEntry *c,const uint8_t *query,int qEnd){
+  uint8_t out[MAX_UDP_PKT];memcpy(out,c->data,c->len);HB::w16(out,HB::u16(query));
+  memcpy(out+12,query+12,qEnd-12);
+  uint32_t minimum;
+  if(!HB::cacheTtls(out,c->len,true,(millis()-c->insertedAt)/1000,minimum))return false;
+  return replyToClient(out,c->len);
 }
-
-// ============================================================
-//  Encaminhamento ao upstream
-// ============================================================
-bool forwardQuery(uint8_t *buf, int len, const char *name, uint16_t qtype, int reqQEnd) {
-  static uint8_t reply[MAX_DNS_PKT];
-  IPAddress cliIp   = dnsSock.remoteIP();
-  uint16_t  cliPort = dnsSock.remotePort();
-  uint16_t  reqId   = ((uint16_t)buf[0] << 8) | buf[1];
-  IPAddress ups[2];
-  bool ok[2];
-  ok[0] = ups[0].fromString(cfgDns1);
-  ok[1] = ups[1].fromString(cfgDns2);
-
-  for (int t = 0; t < 2; t++) {
-    if (!ok[t]) continue;
-    fwdSock.beginPacket(ups[t], DNS_PORT);
-    fwdSock.write(buf, len);
-    fwdSock.endPacket();
-    uint32_t t0 = millis();
-    while (millis() - t0 < FWD_TIMEOUT_MS) {
-      int n = fwdSock.parsePacket();
-      if (n > 0) {
-        int rl = fwdSock.read(reply, MAX_DNS_PKT);
-        // SEC-03: valida ID + IP + porta do upstream
-        bool idOk  = rl > 12 && (((uint16_t)reply[0] << 8) | reply[1]) == reqId;
-        bool srcOk = (fwdSock.remoteIP() == ups[t]) && (fwdSock.remotePort() == DNS_PORT);
-        if (idOk && srcOk) {
-          replyToClientTo(cliIp, cliPort, reply, rl);
-          if (name) cacheInsert(name, qtype, reply, rl, reqQEnd);
-          return true;
-        }
-      }
-      delay(2);
+bool readExact(WiFiClient &c,uint8_t *p,size_t len){
+  unsigned long start=millis();size_t pos=0;
+  while(pos<len&&millis()-start<FWD_TIMEOUT_MS){
+    if(c.available()){int n=c.read(p+pos,len-pos);if(n>0)pos+=n;}
+    else if(!c.connected())break;
+    else delay(1);
+  }
+  return pos==len;
+}
+int forwardTcp(IPAddress ip,uint8_t *buf,int len,uint8_t *reply){
+  WiFiClient c;if(!c.connect(ip,DNS_PORT,FWD_TIMEOUT_MS))return 0;
+  uint8_t prefix[2];HB::w16(prefix,len);
+  if(c.write(prefix,2)!=2||c.write(buf,len)!=size_t(len)||!readExact(c,prefix,2)){c.stop();return 0;}
+  int n=HB::u16(prefix);bool ok=n>=17&&n<=MAX_DNS_PKT&&readExact(c,reply,n);
+  c.stop();return ok?n:0;
+}
+int forwardUdp(IPAddress ip,uint8_t *buf,int len,uint8_t *reply,uint16_t id,const char *name,uint16_t type,uint16_t cls){
+  fwdSock.stop();
+  if(!fwdSock.begin(0))return 0;
+  if(!fwdSock.beginPacket(ip,DNS_PORT)||fwdSock.write(buf,len)!=size_t(len)||!fwdSock.endPacket()){fwdSock.stop();return 0;}
+  uint32_t start=millis();
+  while(millis()-start<FWD_TIMEOUT_MS){
+    int n=fwdSock.parsePacket();
+    if(n>0){
+      bool src=fwdSock.remoteIP()==ip&&fwdSock.remotePort()==DNS_PORT;
+      int got=n<=MAX_DNS_PKT?fwdSock.read(reply,n):0;
+      if(src&&got==n&&HB::matching(reply,got,id,name,type,cls)){fwdSock.stop();return got;}
+      fwdSock.flush();
+    }
+    delay(1);
+  }
+  fwdSock.stop();return 0;
+}
+bool forwardQuery(uint8_t *buf,int len,const char *name,uint16_t qtype,uint16_t cls,bool cacheable,int qEnd){
+  static uint8_t reply[MAX_DNS_PKT];uint16_t original=HB::u16(buf);
+  String servers[]={cfgDns1,cfgDns2};
+  for(auto &host:servers){
+    IPAddress ip;if(!ip.fromString(host)||ip==WiFi.localIP()||uint32_t(ip)==0)continue;
+    uint16_t id=uint16_t(esp_random());HB::w16(buf,id);
+    int n=activeTcp?forwardTcp(ip,buf,len,reply):forwardUdp(ip,buf,len,reply,id,name,qtype,cls);
+    HB::w16(buf,original);
+    if(n&&HB::matching(reply,n,id,name,qtype,cls)){
+      if((reply[3]&15)==2||(reply[3]&15)==5)continue;
+      HB::w16(reply,original);
+      memcpy(reply+12,buf+12,qEnd-12);
+      if(cacheable)cacheInsert(name,qtype,reply,n);
+      return replyToClient(reply,n);
     }
   }
   return false;
 }
+
 
 // ============================================================
 //  Log + LED
@@ -406,46 +384,19 @@ void flashLed() {
 // ============================================================
 //  Processamento de pacote DNS
 // ============================================================
-void handleDnsPacket(uint8_t *buf, int len) {
-  // SEC-04: só aceita consultas da sub-rede local
-  IPAddress cli = dnsSock.remoteIP();
-  if (!sameSubnet(cli, WiFi.localIP(), WiFi.subnetMask())) return;
-
-  uint16_t flags = ((uint16_t)buf[2] << 8) | buf[3];
-  if (flags & 0x8000) return;               // já é resposta
-  uint16_t qd = ((uint16_t)buf[4] << 8) | buf[5];
-  if (qd == 0) return;
-
-  // BUG-06: múltiplas perguntas = encaminha sem bloquear/cachear
-  if (qd != 1) {
-    if (!forwardQuery(buf, len, nullptr, 0, 0)) { /* drop silencioso */ }
-    return;
-  }
-
-  char name[256];
-  uint16_t qtype, qclass;
-  int qEnd;
-  if (!parseQuestion(buf, len, name, sizeof(name), &qtype, &qclass, &qEnd))
-    return;
-  for (char *p = name; *p; p++) *p = tolower((unsigned char)*p);
-
+void handleDnsPacket(uint8_t *buf,int len){
+  if(!lanPeer(activeIp)||!HB::queryHeader(buf,len))return;
+  char name[256];uint16_t qtype,qclass;int qEnd;
+  if(!HB::parseQuestion(buf,len,name,sizeof name,&qtype,&qclass,&qEnd))return;
+  if(qclass!=1){HB::responseHeader(buf,5);replyToClient(buf,qEnd);return;}
+  if(!HB::udpBudget(buf,len,qEnd,activeUdpLimit))return;
   stTotal++;
-  if (isBlocked(name)) {
-    stBlocked++;
-    logBlocked(name);
-    flashLed();
-    sendBlockResponse(buf, qEnd, qtype);
-    return;
-  }
-  CacheEntry *c = cacheFind(name, qtype);
-  if (c) {
-    uint16_t reqId = ((uint16_t)buf[0] << 8) | buf[1];
-    serveFromCache(c, reqId);
-    return;
-  }
-  if (!forwardQuery(buf, len, name, qtype, qEnd))
-    sendServfail(buf, qEnd);
+  if(isBlocked(name)){stBlocked++;logBlocked(name);flashLed();sendBlockResponse(buf,qEnd,qtype);return;}
+  bool cacheable=HB::cacheableQuery(buf,len,qEnd);
+  if(cacheable){CacheEntry *c=cacheFind(name,qtype);if(c&&serveFromCache(c,buf,qEnd))return;}
+  if(!forwardQuery(buf,len,name,qtype,qclass,cacheable,qEnd))sendServfail(buf,qEnd);
 }
+
 
 // ============================================================
 //  Servidor web — respostas
@@ -457,9 +408,10 @@ void sendJson(const String &j) {
 
 void handleStatus() {
   String j = "{";
-  j += "\"ssid\":\"" + cfgSsid + "\",";
+  j += "\"ssid\":" + jsonString(cfgSsid) + ",";
   j += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
-  j += "\"uptime\":\"" + uptimeStr() + "\",";
+  j += "\"uptime\":\"" + uptimeStr() + "\",\"revision\":\"" HB_REVISION "\",";
+  j += "\"commit\":\"" HB_COMMIT "\",";
   j += "\"total\":" + String(stTotal) + ",";
   j += "\"blocked\":" + String(stBlocked) + ",";
   j += "\"dns1\":\"" + cfgDns1 + "\",\"dns2\":\"" + cfgDns2 + "\",";
@@ -468,7 +420,7 @@ void handleStatus() {
   for (int i = 0; i < 10; i++) {
     String e = blockedLog[(logIdx + i) % 10];
     if (!e.length()) continue;
-    if (j.endsWith("[")) j += "\"" + e + "\""; else j += ",\"" + e + "\"";
+    if (!j.endsWith("[")) j += ","; j += jsonString(e);
   }
   j += "]}";
   sendJson(j);
@@ -478,7 +430,7 @@ void handleDomains() {
   String j = "{\"count\":" + String(customCount) + ",\"list\":[";
   for (int i = 0; i < customCount; i++) {
     if (i) j += ",";
-    j += "\"" + customArr[i] + "\"";
+    j += jsonString(customArr[i]);
   }
   j += "]}";
   sendJson(j);
@@ -494,7 +446,8 @@ void handleAdd() {
     if (customArr[i] == d) { sendJson("{\"ok\":true}"); return; }
   if (customCount >= MAX_CUSTOM) { sendJson("{\"ok\":false,\"msg\":\"limite atingido\"}"); return; }
   customArr[customCount++] = d;
-  saveCustomToPrefs();
+  if(!saveCustomToPrefs()){customCount--;sendJson("{\"ok\":false,\"msg\":\"falha NVS\"}");return;}
+  clearCache();
   sendJson("{\"ok\":true}");
 }
 
@@ -507,7 +460,8 @@ void handleDel() {
     if (customArr[i] == d) {
       for (int k = i; k < customCount - 1; k++) customArr[k] = customArr[k + 1];
       customCount--;
-      saveCustomToPrefs();
+      if(!saveCustomToPrefs()){loadCustomFromPrefs();sendJson("{\"ok\":false,\"msg\":\"falha NVS\"}");return;}
+      clearCache();
       break;
     }
   }
@@ -515,12 +469,14 @@ void handleDel() {
 }
 
 void handleDnsCfg() {
-  if (!originOk()) { sendJson("{\"ok\":false,\"msg\":\"origin\"}"); return; }
-  String d1 = server.arg("dns1"), d2 = server.arg("dns2");
-  IPAddress t;
-  if (d1.length() && t.fromString(d1)) { cfgDns1 = d1; prefs.putString("dns1", d1); }
-  if (d2.length() && t.fromString(d2)) { cfgDns2 = d2; prefs.putString("dns2", d2); }
-  sendJson("{\"ok\":true}");
+  if(!originOk()){server.send(403,"application/json","{\"ok\":false}");return;}
+  String d1=server.arg("dns1"),d2=server.arg("dns2");IPAddress a,b;
+  if(!a.fromString(d1)||!b.fromString(d2)||!uint32_t(a)||!uint32_t(b)||
+     a==WiFi.localIP()||b==WiFi.localIP()||a[0]>=224||b[0]>=224||a[0]==127||b[0]==127){
+    sendJson("{\"ok\":false,\"msg\":\"DNS invalido\"}");return;}
+  if(prefs.putString("dns1",d1)!=d1.length()||prefs.putString("dns2",d2)!=d2.length()){
+    sendJson("{\"ok\":false,\"msg\":\"falha NVS\"}");return;}
+  cfgDns1=d1;cfgDns2=d2;clearCache();sendJson("{\"ok\":true}");
 }
 
 void handleScan() {
@@ -533,10 +489,8 @@ void handleScan() {
     bool dup = false;
     for (int k = 0; k < i; k++) if (WiFi.SSID(k) == s) { dup = true; break; }
     if (dup) continue;
-    String esc = "";
-    for (char c : s) { if (c == '"' || c == '\\') esc += '\\'; esc += c; }
     if (written++) j += ",";
-    j += "\"" + esc + "\"";
+    j += jsonString(s);
   }
   j += "]}";
   WiFi.scanDelete();
@@ -544,29 +498,29 @@ void handleScan() {
 }
 
 void handleSave() {
-  String ssid = server.arg("ssid");
-  ssid.trim();
-  if (ssid.length() < 1 || ssid.length() > 32) { sendJson("{\"ok\":false}"); return; }
-  prefs.putString("ssid", ssid);
-  prefs.putString("pass", server.arg("pass"));
-  if (server.arg("static") == "1") {
-    IPAddress ip, gw, mask;
-    if (ip.fromString(server.arg("ip")) && gw.fromString(server.arg("gw")) &&
-        mask.fromString(server.arg("mask"))) {
-      prefs.putBool("static", true);
-      prefs.putString("ip", server.arg("ip"));
-      prefs.putString("gw", server.arg("gw"));
-      prefs.putString("mask", server.arg("mask"));
-    } else {
-      prefs.putBool("static", false);
-    }
-  } else {
-    prefs.putBool("static", false);
+  if(!storageOk){sendJson("{\"ok\":false,\"msg\":\"NVS indisponivel\"}");return;}
+  String ssid=server.arg("ssid"),pass=server.arg("pass");
+  if(!ssid.length()||ssid.length()>32||(pass.length()&&pass.length()<8)||pass.length()>63){
+    sendJson("{\"ok\":false,\"msg\":\"SSID ou senha invalida\"}");return;}
+  bool fixed=server.arg("static")=="1";IPAddress ip,gw,mask;
+  if(fixed){
+    if(!ip.fromString(server.arg("ip"))||!gw.fromString(server.arg("gw"))||!mask.fromString(server.arg("mask"))||
+       !uint32_t(ip)||!uint32_t(gw)||!uint32_t(mask)||ip==gw||!sameSubnet(ip,gw,mask)){
+      sendJson("{\"ok\":false,\"msg\":\"IP, gateway ou mascara invalidos\"}");return;}
+    uint32_t m=(uint32_t(mask[0])<<24)|(uint32_t(mask[1])<<16)|(uint32_t(mask[2])<<8)|mask[3];
+    uint32_t host=(uint32_t(ip[0])<<24)|(uint32_t(ip[1])<<16)|(uint32_t(ip[2])<<8)|ip[3];
+    uint32_t inv=~m;
+    if((inv&(inv+1))||inv<3||(host&inv)==0||(host&inv)==inv||ip[0]>=224||ip[0]==127){
+      sendJson("{\"ok\":false,\"msg\":\"Endereco IP ou mascara invalidos\"}");return;}
+    if(prefs.putString("ip",ip.toString())!=ip.toString().length()||
+       prefs.putString("gw",gw.toString())!=gw.toString().length()||
+       prefs.putString("mask",mask.toString())!=mask.toString().length()){
+      sendJson("{\"ok\":false,\"msg\":\"falha NVS\"}");return;}
   }
-  sendJson("{\"ok\":true}");
-  server.client().stop();
-  delay(300);
-  ESP.restart();
+  if(!prefs.putBool("static",fixed)||prefs.putString("pass",pass)!=pass.length()||
+     prefs.putString("ssid",ssid)!=ssid.length()){
+    sendJson("{\"ok\":false,\"msg\":\"falha NVS\"}");return;}
+  sendJson("{\"ok\":true}");delay(300);ESP.restart();
 }
 
 void handleReboot() {
@@ -578,8 +532,13 @@ void handleReboot() {
 }
 
 void setupWebServer() {
+  static const char *headers[]={"Origin","X-HomeBlock"};
+  server.collectHeaders(headers,2);
   server.on("/", HTTP_GET, []() {
     if (mode == MODE_SETUP) {
+      if(!setupPeer()||!validHost()){server.sendHeader("Location","http://192.168.4.1/");server.send(302,"text/plain","");return;}
+      server.sendHeader("Cache-Control","no-store");
+      server.sendHeader("X-Frame-Options","DENY");
       server.send_P(200, "text/html", PAGE_SETUP);
     } else {
       if (!requireAuth()) return;
@@ -614,11 +573,12 @@ void setupWebServer() {
 
   // Rotas exclusivas do modo setup (em RUNNING viram 404)
   server.on("/api/scan", HTTP_GET, []() {
-    if (mode != MODE_SETUP) { server.send(404, "text/plain", "not found"); return; }
+    if (!setupPeer()||!validHost()) { server.send(404, "text/plain", "not found"); return; }
     handleScan();
   });
   server.on("/api/save", HTTP_POST, []() {
-    if (mode != MODE_SETUP) { server.send(404, "text/plain", "not found"); return; }
+    if (!setupPeer()||!validHost()) { server.send(404, "text/plain", "not found"); return; }
+    if(!originOk()){server.send(403,"application/json","{\"ok\":false}");return;}
     handleSave();
   });
 
@@ -637,16 +597,14 @@ void setupWebServer() {
 //  Wi-Fi
 // ============================================================
 void startSetupPortal() {
-  mode = MODE_SETUP;
-  // SEC-02: AP com senha WPA2 derivada do MAC (estável entre boots)
-  char apPass[20];
-  snprintf(apPass, sizeof(apPass), "hb%08X", (unsigned)ESP.getEfuseMac());
+  dnsSock.stop();tcpDns.end();fwdSock.stop();portalDns.stop();
   WiFi.mode(WIFI_AP);
-  WiFi.softAP(SETUP_SSID, apPass);
-  portalDns.start(DNS_PORT, "*", WiFi.softAPIP());
-  dnsSock.stop();
-  Serial.printf("Modo setup: conecte-se a \"%s\" (senha: %s)\n",
-                SETUP_SSID, apPass);
+  if(!storageOk||cfgPassAP.length()<16||!WiFi.softAP(SETUP_SSID,cfgPassAP.c_str())){
+    Serial.println("Falha ao iniciar AP seguro.");WiFi.mode(WIFI_OFF);mode=MODE_SETUP;setupStarted=millis();return;
+  }
+  mode=MODE_SETUP;setupStarted=millis();
+  portalDns.start(DNS_PORT,"*",WiFi.softAPIP());
+  Serial.printf("Modo setup: %s | senha: %s\n",SETUP_SSID,cfgPassAP.c_str());
   Serial.println("Abra http://192.168.4.1 no navegador");
 }
 
@@ -673,16 +631,14 @@ void loadConfig() {
   cfgGw.fromString(prefs.getString("gw", ""));
   cfgMask.fromString(prefs.getString("mask", "255.255.255.0"));
 
-  // SEC-01: usuário + senha do painel (gerada na 1ª vez)
-  cfgUser = prefs.getString("webuser", "admin");
-  cfgPassWeb = prefs.getString("webpass", "");
-  if (!cfgPassWeb.length()) {
-    char pw[10];
-    snprintf(pw, sizeof(pw), "%08x", (unsigned)esp_random());
-    cfgPassWeb = pw;
-    prefs.putString("webpass", cfgPassWeb);
-  }
+  cfgUser=prefs.getString("webuser","admin");if(!cfgUser.length())cfgUser="admin";
+  cfgPassWeb=prefs.getString("webpass","");
+  cfgPassAP=prefs.getString("appass","");
+  // Migra senhas antigas de 8 hex e AP derivado de MAC. Nenhuma senha padrão.
+  if(cfgPassWeb.length()<16){cfgPassWeb=randomPassword();if(prefs.putString("webpass",cfgPassWeb)!=cfgPassWeb.length())cfgPassWeb="";}
+  if(cfgPassAP.length()<16){cfgPassAP=randomPassword();if(prefs.putString("appass",cfgPassAP)!=cfgPassAP.length())cfgPassAP="";}
 }
+
 
 // ============================================================
 //  setup / loop
@@ -692,9 +648,11 @@ void setup() {
   pinMode(LED_BUILTIN, OUTPUT);
   digitalWrite(LED_BUILTIN, LOW);
 
-  prefs.begin("homeblock", false);
-  loadConfig();
-  loadCustomFromPrefs();
+  WiFi.mode(WIFI_STA);
+  storageOk=prefs.begin("homeblock",false);
+  if(storageOk)loadConfig();
+  else Serial.println("NVS indisponivel; configuracao bloqueada");
+  if(storageOk)loadCustomFromPrefs();
 
   for (int i = 0; i < BLOCKLIST_COUNT; i++) sortedList[i] = BLOCKLIST[i];
   qsort(sortedList, BLOCKLIST_COUNT, sizeof(const char *), cmpCstr);
@@ -707,7 +665,7 @@ void setup() {
   }
 
   setupWebServer();
-  Serial.println("HomeBlock iniciado.");
+  Serial.println("HomeBlock " HB_REVISION " | " HB_COMMIT " iniciado.");
   Serial.printf("Painel web (RUNNING): usuario=%s senha=%s\n",
                 cfgUser.c_str(), cfgPassWeb.c_str());
 }
@@ -717,13 +675,14 @@ void loop() {
 
   if (mode == MODE_SETUP) {
     portalDns.processNextRequest();
-    return;
+    if(millis()-setupStarted>=900000UL){portalDns.stop();WiFi.softAPdisconnect(true);WiFi.mode(WIFI_OFF);setupStarted=millis();Serial.println("Setup expirado. Reinicie fisicamente para reabrir.");}
+    delay(1);return;
   }
 
   if (ledOffAt && millis() > ledOffAt) { digitalWrite(LED_BUILTIN, LOW); ledOffAt = 0; }
 
   if (WiFi.status() != WL_CONNECTED) {
-    if (mode == MODE_RUNNING) { mode = MODE_CONNECTING; wifiFailStart = millis(); }
+    if (mode == MODE_RUNNING) { dnsSock.stop();tcpDns.end();MDNS.end();clearCache();mode = MODE_CONNECTING; wifiFailStart = millis(); }
     if (millis() - wifiFailStart > RECOVERY_MS) startSetupPortal();
     delay(20);
     return;
@@ -732,17 +691,30 @@ void loop() {
   if (mode != MODE_RUNNING) {
     mode = MODE_RUNNING;
     Serial.printf("Conectado! IP: %s\n", WiFi.localIP().toString().c_str());
-    Serial.printf("Painel: http://%s | user=%s | senha=%s\n",
-                  WiFi.localIP().toString().c_str(),
-                  cfgUser.c_str(), cfgPassWeb.c_str());
-    if (!dnsSock.begin(DNS_PORT)) Serial.println("ERRO: porta 53 ocupada!");
+    Serial.printf("Painel: http://%s\n",WiFi.localIP().toString().c_str());
+    if (!dnsSock.begin(DNS_PORT)){Serial.println("ERRO: porta 53 ocupada!");mode=MODE_CONNECTING;delay(1000);return;}
+    tcpDns.begin();
     if (MDNS.begin("homeblock")) MDNS.addService("http", "tcp", 80);
   }
 
-  int n = dnsSock.parsePacket();
-  if (n > 0) {
-    static uint8_t buf[MAX_DNS_PKT];
-    int len = dnsSock.read(buf, MAX_DNS_PKT);
-    if (len > 12) handleDnsPacket(buf, len);
+  static uint8_t buf[MAX_DNS_PKT];
+  int n=dnsSock.parsePacket();
+  if(n>0){
+    activeIp=dnsSock.remoteIP();activePort=dnsSock.remotePort();activeTcp=nullptr;
+    if(n<=MAX_UDP_PKT&&dnsSock.read(buf,n)==n)handleDnsPacket(buf,n);
+    else dnsSock.flush();
   }
+  WiFiClient c=tcpDns.available();
+  if(c){
+    activeIp=c.remoteIP();activeTcp=&c;
+    uint8_t prefix[2];
+    if(lanPeer(activeIp)&&readExact(c,prefix,2)){
+      int len=HB::u16(prefix);
+      if(len>=17&&len<=MAX_DNS_PKT&&readExact(c,buf,len))handleDnsPacket(buf,len);
+    }
+    activeTcp=nullptr;c.stop();
+  }
+  delay(1);
+
+
 }
