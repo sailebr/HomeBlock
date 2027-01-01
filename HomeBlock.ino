@@ -290,14 +290,9 @@ bool replyToClient(uint8_t *data,int len){
   }
   return replyToClientTo(activeIp,activePort,data,len);
 }
-void sendBlockResponse(uint8_t *buf,int qEnd,uint16_t qtype){
-  HB::responseHeader(buf,0,false,qtype==1?1:0);
-  if(qtype==1){
-    uint8_t *a=buf+qEnd;
-    const uint8_t ans[]={0xc0,0x0c,0,1,0,1,0,0,0,BLOCK_TTL,0,4,0,0,0,0};
-    memcpy(a,ans,sizeof ans);qEnd+=sizeof ans;
-  }
-  replyToClient(buf,qEnd);
+void sendBlockResponse(uint8_t *buf,int qEnd,uint16_t qtype,const char *name){
+  int len=HB::blockedResponse(buf,qEnd,MAX_DNS_PKT,name,qtype,BLOCK_TTL);
+  if(len)replyToClient(buf,len);
 }
 void sendServfail(uint8_t *buf,int qEnd){HB::responseHeader(buf,2);replyToClient(buf,qEnd);}
 
@@ -405,7 +400,7 @@ void handleDnsPacket(uint8_t *buf,int len){
   if(qclass!=1){HB::responseHeader(buf,5);replyToClient(buf,qEnd);return;}
   if(!HB::udpBudget(buf,len,qEnd,activeUdpLimit))return;
   stTotal++;uint32_t begun=millis();
-  if(isBlocked(name)){stBlocked++;logBlocked(name);flashLed();sendBlockResponse(buf,qEnd,qtype);HBTelemetry::record(activeIp,true,false,millis()-begun);return;}
+  if(isBlocked(name)){stBlocked++;logBlocked(name);flashLed();sendBlockResponse(buf,qEnd,qtype,name);HBTelemetry::record(activeIp,true,false,millis()-begun);return;}
   bool cacheable=HB::cacheableQuery(buf,len,qEnd);
   if(cacheable){CacheEntry *c=cacheFind(name,qtype);if(c&&serveFromCache(c,buf,qEnd)){HBTelemetry::record(activeIp,false,false,millis()-begun);return;}}
   bool ok=forwardQuery(buf,len,name,qtype,qclass,cacheable,qEnd);if(!ok)sendServfail(buf,qEnd);HBTelemetry::record(activeIp,false,!ok,millis()-begun);
