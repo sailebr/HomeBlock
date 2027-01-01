@@ -158,7 +158,7 @@ const char *const BLOCKLIST[] = {
   "vortex.data.microsoft.com",
 
   // ---- Fugas de DNS (impedem o aparelho de ignorar o bloqueio) ----
-  "use-application-dns.net",      // sinal oficial: desliga o DoH automático do navegador
+  "use-application-dns.net",      // canário Firefox: NXDOMAIN quando bloqueado; não afeta DoH ativado manualmente
   "dns.google",                   // Google DoH/DoT (Chrome "DNS seguro", Android "DNS particular")
   "dns.google.com",               // Google DoH (endpoint alternativo)
   "cloudflare-dns.com",           // Cloudflare 1.1.1.1 DoH/DoT
