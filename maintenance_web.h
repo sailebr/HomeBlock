@@ -84,6 +84,7 @@ static void registerMaintenance(){
     HBOta::success=false;if(ok){delay(500);ESP.restart();}
   },otaUpload);
 }
+void startSetupPortal();
 static void maintenanceTick(){
   // Nonblocking serial command intake; do not expose credential or arm OTA over HTTP.
   static char cmd[100];static size_t pos=0;static bool overflow=false;
@@ -93,7 +94,9 @@ static void maintenanceTick(){
       cmd[pos]=0;String line(cmd);line.trim();if(!overflow){
         if(line.startsWith("OTA "))Serial.println(HBOta::arm(line.substring(4))?"OTA armada por 5 minutos":"SHA256 invalido ou OTA ocupada");
         else if(line=="FS INIT"&&!HBList::mounted&&!HBList::busy){Serial.println("Inicializando LittleFS por autorizacao USB");if(LittleFS.format()){Serial.println("LittleFS formatado; reiniciando");delay(200);ESP.restart();}else Serial.println("Falha na formatacao");}
-        else if(line=="HELP")Serial.println("OTA <sha256> | FS INIT (somente se nao montado)");
+        else if(line=="WIFI SETUP"&&!HBList::busy&&!HBOta::writing)startSetupPortal();
+        else if(line=="WIFI CANCEL"&&mode==MODE_SETUP){delay(100);ESP.restart();}
+        else if(line=="HELP")Serial.println("OTA <sha256> | FS INIT (somente se nao montado) | WIFI SETUP | WIFI CANCEL");
       }pos=0;overflow=false;
     }else if(pos<sizeof(cmd)-1)cmd[pos++]=char(c);else overflow=true;
   }

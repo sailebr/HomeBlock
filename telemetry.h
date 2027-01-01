@@ -5,18 +5,18 @@
 #include <esp_timer.h>
 #include <time.h>
 namespace HBTelemetry {
-struct Device { uint32_t ip=0,total=0,blocked=0,failed=0,last=0; };
+struct Device { char ip[46]={}; uint32_t total=0,blocked=0,failed=0,last=0; };
 static Device devices[64];
 static uint32_t overflow=0, failures=0, maxLatency=0, reconnects=0, lastSample=0, samples=0;
 static uint32_t started=0,minHeap=UINT32_MAX,minPsram=UINT32_MAX;
 static uint64_t uptime(){return uint64_t(esp_timer_get_time())/1000000ULL;}
-static void record(IPAddress ip,bool blocked,bool failed,uint32_t latency){
+static void record(const String &ip,bool blocked,bool failed,uint32_t latency){
   if(failed)failures++;if(latency>maxLatency)maxLatency=latency;
-  Device *d=nullptr;for(auto &v:devices){if(v.ip==uint32_t(ip)){d=&v;break;}if(!d&&!v.ip)d=&v;}
-  if(!d){overflow++;return;}d->ip=uint32_t(ip);d->total++;d->blocked+=blocked;d->failed+=failed;d->last=millis();
+  Device *d=nullptr;for(auto &v:devices){if(ip.equals(v.ip)){d=&v;break;}if(!d&&!v.ip[0])d=&v;}
+  if(!d){overflow++;return;}ip.toCharArray(d->ip,sizeof d->ip);d->total++;d->blocked+=blocked;d->failed+=failed;d->last=millis();
 }
 static String clients(){
-  String j="[";for(auto &d:devices)if(d.ip){if(j.length()>1)j+=",";j+="{\"ip\":\""+IPAddress(d.ip).toString()+"\",\"total\":"+String(d.total)+",\"blocked\":"+String(d.blocked)+",\"failed\":"+String(d.failed)+"}";}return j+"]";
+  String j="[";for(auto &d:devices)if(d.ip[0]){if(j.length()>1)j+=",";j+="{\"ip\":\""+String(d.ip)+"\",\"total\":"+String(d.total)+",\"blocked\":"+String(d.blocked)+",\"failed\":"+String(d.failed)+"}";}return j+"]";
 }
 static void tick(bool mounted,uint32_t total,uint32_t blocked){
   uint32_t h=ESP.getFreeHeap(),p=ESP.getFreePsram();if(h<minHeap)minHeap=h;if(p<minPsram)minPsram=p;

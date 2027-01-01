@@ -42,12 +42,13 @@
 #include "telemetry.h"
 #include "encrypted_dns.h"
 #include "ota_guard.h"
+#include "ipv6_dns.h"
 
 // ------------------ Constantes ------------------
 #define DNS_PORT         53
 #define MAX_DNS_PKT      4096      // limite TCP
 #define MAX_UDP_PKT      1232
-#define HB_REVISION      "1.0 R03"
+#define HB_REVISION      "1.0 R04"
 #ifndef HB_COMMIT_TOKEN
 #define HB_COMMIT_TOKEN sem-git
 #endif
@@ -279,6 +280,7 @@ bool replyToClientTo(const IPAddress &ip,uint16_t port,const uint8_t *data,int l
   return dnsSock.write(data,len)==size_t(len)&&dnsSock.endPacket()==1;
 }
 bool replyToClient(uint8_t *data,int len){
+  if(HBv6::tcp())return HBv6::reply(data,len);
   if(activeTcp){
     uint8_t size[2];HB::w16(size,len);
     return activeTcp->write(size,2)==2&&activeTcp->write(data,len)==size_t(len);
@@ -288,6 +290,7 @@ bool replyToClient(uint8_t *data,int len){
     if(!HB::parseQuestion(data,len,n,sizeof n,&t,&c,&qEnd))return false;
     HB::responseHeader(data,0,true);len=qEnd;
   }
+  if(HBv6::active())return HBv6::reply(data,len);
   return replyToClientTo(activeIp,activePort,data,len);
 }
 void sendBlockResponse(uint8_t *buf,int qEnd,uint16_t qtype,const char *name){
@@ -363,7 +366,7 @@ bool forwardQuery(uint8_t *buf,int len,const char *name,uint16_t qtype,uint16_t 
   for(auto &host:servers){
     IPAddress ip;if(!ip.fromString(host)||ip==WiFi.localIP()||uint32_t(ip)==0)continue;
     uint16_t id=uint16_t(esp_random());HB::w16(buf,id);
-    int n=activeTcp?forwardTcp(ip,buf,len,reply):forwardUdp(ip,buf,len,reply,id,name,qtype,cls);
+    int n=(activeTcp||HBv6::tcp())?forwardTcp(ip,buf,len,reply):forwardUdp(ip,buf,len,reply,id,name,qtype,cls);
     HB::w16(buf,original);
     if(n&&HB::matching(reply,n,id,name,qtype,cls)){
       if((reply[3]&15)==2||(reply[3]&15)==5)continue;
@@ -394,16 +397,17 @@ void flashLed() {
 //  Processamento de pacote DNS
 // ============================================================
 void handleDnsPacket(uint8_t *buf,int len){
-  if(!lanPeer(activeIp)||!HB::queryHeader(buf,len))return;
+  if((!HBv6::active()&&!lanPeer(activeIp))||!HB::queryHeader(buf,len))return;
   char name[256];uint16_t qtype,qclass;int qEnd;
   if(!HB::parseQuestion(buf,len,name,sizeof name,&qtype,&qclass,&qEnd))return;
   if(qclass!=1){HB::responseHeader(buf,5);replyToClient(buf,qEnd);return;}
   if(!HB::udpBudget(buf,len,qEnd,activeUdpLimit))return;
   stTotal++;uint32_t begun=millis();
-  if(isBlocked(name)){stBlocked++;logBlocked(name);flashLed();sendBlockResponse(buf,qEnd,qtype,name);HBTelemetry::record(activeIp,true,false,millis()-begun);return;}
+  String source=HBv6::active()?HBv6::peerText():activeIp.toString();
+  if(isBlocked(name)){stBlocked++;logBlocked(name);flashLed();sendBlockResponse(buf,qEnd,qtype,name);HBTelemetry::record(source,true,false,millis()-begun);return;}
   bool cacheable=HB::cacheableQuery(buf,len,qEnd);
-  if(cacheable){CacheEntry *c=cacheFind(name,qtype);if(c&&serveFromCache(c,buf,qEnd)){HBTelemetry::record(activeIp,false,false,millis()-begun);return;}}
-  bool ok=forwardQuery(buf,len,name,qtype,qclass,cacheable,qEnd);if(!ok)sendServfail(buf,qEnd);HBTelemetry::record(activeIp,false,!ok,millis()-begun);
+  if(cacheable){CacheEntry *c=cacheFind(name,qtype);if(c&&serveFromCache(c,buf,qEnd)){HBTelemetry::record(source,false,false,millis()-begun);return;}}
+  bool ok=forwardQuery(buf,len,name,qtype,qclass,cacheable,qEnd);if(!ok)sendServfail(buf,qEnd);HBTelemetry::record(source,false,!ok,millis()-begun);
 }
 
 
@@ -433,6 +437,30 @@ void handleStatus() {
   }
   j += "]}";
   sendJson(j);
+}
+
+void handleNetwork(){
+  HBv6::refreshAddresses();
+  String j="{";
+  j+="\"ipv4\":"+jsonString(WiFi.localIP().toString());
+  j+=",\"gateway\":"+jsonString(WiFi.gatewayIP().toString());
+  j+=",\"mask\":"+jsonString(WiFi.subnetMask().toString());
+  j+=",\"addressMode\":"+jsonString(cfgStatic?"IP fixo":"DHCP");
+  j+=",\"routerDns1\":"+jsonString(WiFi.dnsIP(0).toString());
+  j+=",\"routerDns2\":"+jsonString(WiFi.dnsIP(1).toString());
+  j+=",\"rssi\":"+String(WiFi.RSSI());
+  j+=",\"ipv6\":"+HBv6::addressJson();
+  j+=",\"udp6\":"+String(HBv6::udp>=0?"true":"false");
+  j+=",\"tcp6\":"+String(HBv6::listener>=0?"true":"false");
+  j+=",\"queries6\":"+String(HBv6::udpQueries+HBv6::tcpQueries);
+  j+=",\"rejected6\":"+String(HBv6::rejected);
+  j+=",\"dot\":"+String(useDot?"true":"false");
+  j+=",\"clock\":"+String(time(nullptr)>1700000000?"true":"false");
+  j+=",\"fs\":"+String(HBList::mounted?"true":"false");
+  j+=",\"psram\":"+String(ESP.getPsramSize());
+  j+=",\"failures\":"+String(HBTelemetry::failures);
+  j+=",\"queries\":"+String(stTotal);
+  sendJson(j+"}");
 }
 
 void handleDomains() {
@@ -562,6 +590,7 @@ void setupWebServer() {
     if (!requireAuth()) return;
     handleStatus();
   });
+  server.on("/api/network", HTTP_GET, [](){if(requireAuth())handleNetwork();});
   server.on("/api/domains", HTTP_GET, []() {
     if (!requireAuth()) return;
     handleDomains();
@@ -610,6 +639,7 @@ void setupWebServer() {
 //  Wi-Fi
 // ============================================================
 void startSetupPortal() {
+  HBv6::stop();MDNS.end();HBTls::close();clearCache();
   dnsSock.stop();tcpDns.end();fwdSock.stop();portalDns.stop();
   WiFi.mode(WIFI_AP);
   if(!storageOk||cfgPassAP.length()<16||!WiFi.softAP(SETUP_SSID,cfgPassAP.c_str())){
@@ -702,7 +732,7 @@ void loop() {
   if (ledOffAt && millis() > ledOffAt) { digitalWrite(LED_BUILTIN, LOW); ledOffAt = 0; }
 
   if (WiFi.status() != WL_CONNECTED) {
-    if (mode == MODE_RUNNING) { dnsSock.stop();tcpDns.end();MDNS.end();HBTls::close();clearCache();mode = MODE_CONNECTING; wifiFailStart = millis(); }
+    if (mode == MODE_RUNNING) { HBv6::stop();dnsSock.stop();tcpDns.end();MDNS.end();HBTls::close();clearCache();mode = MODE_CONNECTING; wifiFailStart = millis(); }
     if (millis() - wifiFailStart > RECOVERY_MS) startSetupPortal();
     delay(20);
     return;
@@ -715,7 +745,7 @@ void loop() {
     Serial.printf("Conectado! IP: %s\n", WiFi.localIP().toString().c_str());
     Serial.printf("Painel: http://%s\n",WiFi.localIP().toString().c_str());
     if (!dnsSock.begin(DNS_PORT)){Serial.println("ERRO: porta 53 ocupada!");mode=MODE_CONNECTING;delay(1000);return;}
-    tcpDns.begin();
+    tcpDns.begin();HBv6::begin();
     if (MDNS.begin("homeblock")) MDNS.addService("http", "tcp", 80);
   }
 
@@ -737,6 +767,7 @@ void loop() {
     }
     activeTcp=nullptr;c.stop();
   }
+  HBv6::tick(handleDnsPacket);
   delay(1);
 
 

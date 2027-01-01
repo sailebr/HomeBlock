@@ -27,14 +27,14 @@ button{margin-top:20px;width:100%;padding:12px;border:0;border-radius:9px;backgr
 <label>Nome da rede (SSID)</label><input id="ssid" placeholder="MinhaRede_2.4GHz">
 <button class="scan" onclick="scan()">Procurar redes por perto…</button><div id="nets"></div>
 <label>Senha do Wi-Fi</label><input id="pass" type="password" placeholder="senha">
-<label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="static" style="width:auto" onchange="document.getElementById('ipbox').style.display=this.checked?'block':'none'"> Usar IP fixo (recomendado)</label>
+<label style="display:flex;gap:10px;align-items:center"><input type="checkbox" id="static" style="width:auto" onchange="document.getElementById('ipbox').style.display=this.checked?'block':'none'"> Usar IP fixo (avançado)</label>
 <div id="ipbox" style="display:none">
 <label>IP do ESP32 (ex.: 192.168.1.53)</label><input id="ip" placeholder="192.168.1.53">
 <label>Gateway (IP do roteador)</label><input id="gw" placeholder="192.168.1.1">
 <label>Máscara (normalmente 255.255.255.0)</label><input id="mask" value="255.255.255.0">
 </div>
 <button onclick="save()">Salvar e conectar</button>
-<p class="hint">Depois de salvar, o ESP32 reinicia e entra na sua rede. Anote o IP fixo: será o endereço de DNS dos aparelhos da casa.<br><br>A senha do painel (usuário admin) é mostrada na saída serial do ESP32 a cada boot — conecte um terminal serial se precisar consultá-la.</p>
+<p class="hint">Depois de salvar, o ESP32 reinicia e entra na sua rede. Consulte o IP real no serial. Prefira DHCP inicialmente e reserve esse IP no roteador antes de configurar os clientes.<br><br>A senha do painel (usuário admin) é mostrada na saída serial do ESP32 a cada boot — conecte um terminal serial se precisar consultá-la.</p>
 <script>
 let NETLIST=[];
 function esc(s){return s.replace(/[<>&"]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c]));}
@@ -48,7 +48,7 @@ async function scan(){
   } catch(e){ document.getElementById('nets').innerHTML='Erro ao procurar'; }
 }
 async function save(){
-  const s=document.getElementById('ssid').value.trim();
+  const s=document.getElementById('ssid').value;
   if(!s){alert('Digite o nome da rede.');return}
   const b=new URLSearchParams({ssid:s,pass:document.getElementById('pass').value,
     static:document.getElementById('static').checked?'1':'0',
@@ -83,6 +83,11 @@ button.ghost{background:#2c3357}
 .dom span{color:#ff7d7d;cursor:pointer;font-weight:700}
 .log{font-family:ui-monospace,monospace;font-size:.8rem;color:#9aa3c7;line-height:1.7;word-break:break-all}
 a{color:#93b5ff;text-decoration:underline} label{font-size:.9rem;display:flex;align-items:center;gap:7px} #devices .dom{gap:8px;flex-wrap:wrap} .reboot{background:#ff5566;margin-top:8px}
+.netdetails{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:8px;margin:12px 0}
+.netdetails div{background:#12162b;padding:10px;border-radius:8px;overflow-wrap:anywhere;font-size:.85rem}
+.netdetails strong{display:block;color:#9aa3c7;font-size:.75rem;margin-bottom:4px}
+details{margin:10px 0;line-height:1.5;font-size:.9rem}summary{cursor:pointer;color:#93b5ff}
+@media(max-width:480px){body{padding:12px}.card{padding:14px}.grid{grid-template-columns:repeat(2,minmax(0,1fr))}.big{font-size:1.6rem}input{min-width:0;max-width:100%}.dom{overflow-wrap:anywhere;gap:6px}.chip{overflow-wrap:anywhere;max-width:100%}}
 </style></head><body>
 <h1>🛡️ HomeBlock</h1><div class="sub" id="sub">carregando…</div>
 <div class="grid">
@@ -91,6 +96,18 @@ a{color:#93b5ff;text-decoration:underline} label{font-size:.9rem;display:flex;al
 <div class="card"><h3>Taxa de bloqueio</h3><div class="big" id="pct">0%</div></div>
 </div>
 <div class="card"><h3>Dispositivo</h3><div id="info"></div></div>
+<div class="card" style="margin-top:14px"><h3>Diagnóstico da rede</h3>
+<p id="netHealth" role="status" class="sub">Consultando…</p><div id="netDetails" class="netdetails"></div>
+<p class="sub" id="netLeak">O HomeBlock não consegue observar consultas enviadas a outros servidores.</p>
+<details><summary>Assistente de instalação — qualquer roteador</summary>
+<ol style="padding-left:20px"><li>Reserve no DHCP do roteador o IPv4 mostrado acima (ou use IP fixo sem conflito).</li>
+<li>Escolha um aparelho de teste e configure o DNS IPv4 para esse endereço.</li>
+<li>Se houver IPv6, verifique se o roteador permite anunciar o IPv6 do HomeBlock via RA/RDNSS ou DHCPv6. Use endereço estável e adequado ao seu segmento; não invente um DNS inválido.</li>
+<li>Teste a resolução de example.com e use-application-dns.net apontando diretamente para o HomeBlock; o segundo deve retornar NXDOMAIN.</li>
+<li>Confira as consultas do aparelho no painel. Só depois configure a distribuição DNS para a rede. Não use um DNS público como secundário se deseja evitar bypass.</li>
+<li>Sem acesso às opções DNS do roteador, configure por aparelho. Para reverter, restaure o DNS automático ou os valores anteriores.</li></ol>
+<p>Para mudar de Wi-Fi, conecte o USB e envie WIFI SETUP no serial (115200). WIFI CANCEL reinicia com a configuração salva se você ainda não salvou novas credenciais.</p></details>
+</div>
 <div class="card" style="margin-top:14px"><h3>Últimos bloqueios</h3><div class="log" id="log">—</div></div>
 <div class="card" style="margin-top:14px"><h3>Domínios personalizados (<span id="dcount">0</span>)</h3>
 <form onsubmit="addDom(event)"><input id="nd" placeholder="ex.: ads.exemplo.com.br" autocomplete="off"><button>Adicionar</button></form>
@@ -129,6 +146,19 @@ async function refresh(){
  if(!dnsDirty){$('d1').value=j.dns1;$('d2').value=j.dns2;}
  $('sub').textContent='HomeBlock '+j.revision+' · '+j.commit+' · ativo há '+j.uptime;
  }catch(e){$('sub').textContent='Sem comunicação com HomeBlock';}
+}
+let networkBusy=false;
+async function network(){
+ if(networkBusy)return;networkBusy=true;
+ try{
+  const r=await fetch('/api/network',{cache:'no-store'});if(!r.ok)throw Error('Diagnóstico indisponível');const j=await r.json();
+  const root=$('netDetails');root.replaceChildren();
+  const rows=[['IPv4 / configuração',j.ipv4+' · '+j.addressMode],['Gateway / máscara',j.gateway+' / '+j.mask],['DNS da interface',j.routerDns1+' / '+j.routerDns2],['Sinal Wi-Fi',j.rssi+' dBm'],['IPv6',(j.ipv6||[]).join(' · ')||'Não obtido'],['Listeners IPv6','UDP: '+(j.udp6?'aberto':'inativo')+' | TCP: '+(j.tcp6?'aberto':'inativo')],['Tráfego IPv6 observado',j.queries6+' pacotes aceitos · '+j.rejected6+' origens recusadas'],['DNS de saída',j.dot?'TLS configurado':'DNS aberto']];
+  for(const [label,value] of rows){const d=document.createElement('div'),b=document.createElement('strong');b.textContent=label;d.append(b,document.createTextNode(String(value)));root.append(d)}
+  const issues=[];if(!j.fs)issues.push('LittleFS indisponível');if(!j.psram)issues.push('PSRAM indisponível');if(j.dot&&!j.clock)issues.push('TLS aguarda relógio');if(j.ipv6.length&&(!j.udp6||!j.tcp6))issues.push('listener IPv6 incompleto');
+  $('netHealth').textContent=issues.length?'Atenção: '+issues.join(' · '):'Serviço local disponível; '+(j.queries?'consultas recebidas':'aguardando consultas')+'. Conectividade externa ainda deve ser testada.';
+  $('netLeak').textContent=(j.ipv6.length?'IPv6 detectado: confirme DNS anunciado pelo roteador. ':'IPv6 não observado na placa; isso não prova ausência nos clientes. ')+'DoH, DoT privado, VPN, outras VLANs e DNS alternativos podem contornar o filtro. Falhas DNS acumuladas: '+j.failures+'.';
+ }catch(e){$('netHealth').textContent='Sem diagnóstico atual';$('netDetails').replaceChildren();$('netLeak').textContent='Sem dados atuais para avaliar a rede.';}finally{networkBusy=false;}
 }
 let dnsDirty=false;
 $('d1').addEventListener('input',()=>dnsDirty=true);
@@ -178,5 +208,5 @@ $('listForm').onsubmit=async e=>{e.preventDefault();try{await upload('/api/list/
 $('otaForm').onsubmit=async e=>{e.preventDefault();if(!confirm('Instalar imagem autorizada? DNS ficará temporariamente indisponível.'))return;try{await upload('/api/ota','otaFile');}catch(e){alert(e.message);}};
 $('restoreForm').onsubmit=async e=>{e.preventDefault();const f=$('backupFile').files[0];if(!f||f.size>82000){alert('Backup inválido ou muito grande');return;}if(!confirm('Substituir todas as políticas atuais?'))return;try{await act('/api/restore',{backup:await f.text()});await doms();}catch(e){alert(e.message);}};
 maintain();setInterval(maintain,5000);
-refresh();doms();setInterval(refresh,2000);
+refresh();doms();network();setInterval(refresh,2000);setInterval(network,10000);
 </script></body></html>)rawliteral";
