@@ -9,6 +9,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: g++ -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -g tests/dns_test.cpp -o /tmp/hb-tests && /tmp/hb-tests
       - run: g++ -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -g tests/policy_test.cpp -o /tmp/hb-policy && /tmp/hb-policy
+      - run: g++ -std=c++17 -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -g tests/ipv6_test.cpp -o /tmp/hb-ipv6 && /tmp/hb-ipv6
   esp32:
     runs-on: ubuntu-latest
     steps:
