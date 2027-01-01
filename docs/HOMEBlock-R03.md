@@ -131,3 +131,10 @@ testado com amostras sintéticas (apenas validação da lógica, não medições
 RAM estática: 76.764/327.680 bytes (23,4%). Flash da aplicação:
 1.055.205/6.553.600 bytes (16,1%). Valores não incluem o pico de heap/TLS
 ou a PSRAM dinâmica e não substituem teste físico.
+
+## Revisão de segurança — domínio canário e IPv6 (01/01/2027)
+
+- `use-application-dns.net` retorna NXDOMAIN (RCODE 3) quando bloqueado, em A, AAAA e demais tipos, sem respostas. A whitelist continua tendo prioridade se o administrador autorizar explicitamente o domínio. Os demais bloqueios preservam o comportamento A=0.0.0.0/NODATA. Referência: https://support.mozilla.org/pt-BR/kb/dominio-canario-use-application-dnsnet . O canário sinaliza apenas ao Firefox com DoH automático; não força a desativação de DoH configurado manualmente.
+- O DNS IPv4 do HomeBlock consegue responder consultas AAAA, mas ainda não escuta em IPv6. RDNSS (RFC 8106) e DHCPv6 podem distribuir resolvedores alternativos. Na homologação, confira os servidores DNS efetivamente recebidos pelos clientes (IPv4 e IPv6). Se houver resolvedores externos anunciados por IPv6, configure o roteador para anunciar/encaminhar ao resolvedor filtrado quando suportado, ou retire o anúncio de DNS IPv6 concorrente, preservando a conectividade IPv6. Não configure um DNS fictício/inacessível. Teste conectividade e resolução antes de implantar. https://www.rfc-editor.org/rfc/rfc8106
+- O painel e APIs administrativas exigem senha; as consultas DNS da LAN não exigem senha. Não exponha o painel à Internet; HTTP Basic ainda não oferece proteção criptográfica de transporte.
+- Testes de bancada: execute `nslookup -type=A use-application-dns.net IP_DA_PLACA` e `nslookup -type=AAAA use-application-dns.net IP_DA_PLACA`; espere NXDOMAIN. Teste também `nslookup doubleclick.net IP_DA_PLACA` (A 0.0.0.0) e uma consulta permitida. Valide a política de IPv6 no roteador real.
