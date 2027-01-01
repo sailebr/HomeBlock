@@ -82,4 +82,17 @@ inline void responseHeader(uint8_t*b,uint8_t rcode,bool tc=false,uint16_t answer
  b[2]=0x80|(b[2]&1)|(tc?2:0);b[3]=0x80|(rcode&15);
  w16(b+4,1);w16(b+6,answers);w16(b+8,0);w16(b+10,0);
 }
+// The Firefox canary must be negative, not an A record with 0.0.0.0.
+// Other blocked domains keep the normal sinkhole/NODATA behavior.
+inline int blockedResponse(uint8_t *b,int qEnd,int capacity,const char *name,uint16_t qtype,uint32_t ttl){
+ if(!b||!name||qEnd<17||qEnd>capacity)return 0;
+ if(strcmp(name,"use-application-dns.net")==0){responseHeader(b,3);return qEnd;}
+ if(qtype==1){
+  if(capacity-qEnd<16)return 0;
+  responseHeader(b,0,false,1);
+  const uint8_t ans[]={0xc0,0x0c,0,1,0,1,0,0,0,0,0,4,0,0,0,0};
+  memcpy(b+qEnd,ans,sizeof ans);w32(b+qEnd+6,ttl);return qEnd+16;
+ }
+ responseHeader(b,0);return qEnd;
+}
 }
